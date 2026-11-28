@@ -6,11 +6,11 @@ From CertiRocq.Plugin Require Import CertiRocq.
 Axiom host_subtract : int -> int -> int.
 Axiom host_shift : int -> int.
 
-(* Constant forcing contributes a leading argument, ignored by the host.
-   prim_alloc does not add a tinfo argument to the Wasm calling convention. *)
+(* Rocq 9.2's frontend uses the Rocq arity directly, with no dummy force
+   argument. prim_alloc does not add a tinfo argument to the Wasm convention. *)
 CertiRocq Register [
-  host_subtract => "test_subtract" 3 with tinfo,
-  host_shift => "test_shift" 2 with tinfo
+  host_subtract => "test_subtract" 2 with tinfo,
+  host_shift => "test_shift" 1 with tinfo
 ] Include [ ].
 
 (* Even with the registrations above, a pure program must have no imports. *)

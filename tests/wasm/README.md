@@ -9,6 +9,10 @@ and checks two registered imports with different arities,
 their names and argument order, boxed values passed through the shared heap,
 the exported function table, inline Uint63 computation after the imports, and
 early return when the first import sets `out_of_mem`.
+Registrations use the actual Rocq arity on the Rocq 9.2 frontend, not the
+older frontend's extra dummy force argument. The test checks the host arities
+and requires the calls to occur, so accidentally returning a partial
+application cannot masquerade as a successful foreign call.
 
 ## Proof boundary
 

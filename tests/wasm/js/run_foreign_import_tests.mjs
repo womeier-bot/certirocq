@@ -39,8 +39,8 @@ function run(outOfMemory) {
     };
     const env = {};
     env.test_subtract = (...args) => {
-        assert.equal(args.length, 3, 'force argument plus two Rocq values');
-        const [, left, right] = args;
+        assert.equal(args.length, 2, 'two Rocq values, no force argument');
+        const [left, right] = args;
         calls.push(['subtract', readInt(left), readInt(right)]);
         if (outOfMemory) {
             instance.exports.out_of_mem.value = 1;
@@ -49,8 +49,8 @@ function run(outOfMemory) {
         }
     };
     env.test_shift = (...args) => {
-        assert.equal(args.length, 2, 'force argument plus one Rocq value');
-        const [, value] = args;
+        assert.equal(args.length, 1, 'one Rocq value, no force argument');
+        const [value] = args;
         calls.push(['shift', readInt(value)]);
         returnInt(readInt(value) + 5n);
     };
@@ -64,8 +64,8 @@ function run(outOfMemory) {
             'no continuation or second import after allocation failure');
     } else {
         assert.equal(instance.exports.out_of_mem.value, 0);
-        assert.equal(instance.exports.result.value, 3, 'Rocq true');
         assert.deepEqual(calls, [['subtract', 10n, 3n], ['shift', 7n]]);
+        assert.equal(instance.exports.result.value, 3, 'Rocq true');
     }
 }
 
