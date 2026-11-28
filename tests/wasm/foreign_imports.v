@@ -13,6 +13,10 @@ CertiRocq Register [
   host_shift => "test_shift" 2 with tinfo
 ] Include [ ].
 
+(* Even with the registrations above, a pure program must have no imports. *)
+Definition unused_imports : bool := true.
+CertiRocq Compile Wasm unused_imports.
+
 Definition imported_calls : bool :=
   let difference := host_subtract 10 3 in
   let shifted := host_shift difference in

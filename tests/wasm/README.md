@@ -4,7 +4,8 @@
 foreign-import regression. `make run_foreign_import_tests` runs only the latter.
 Use the Rocq 9.2 toolchain with this checkout's plugin installed.
 
-The foreign-import test checks two registered imports with different arities,
+The foreign-import test checks that unused registrations do not add imports,
+and checks two registered imports with different arities,
 their names and argument order, boxed values passed through the shared heap,
 the exported function table, inline Uint63 computation after the imports, and
 early return when the first import sets `out_of_mem`.
