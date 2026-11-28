@@ -12,7 +12,8 @@ From CertiRocq Require Import
 
 From Wasm Require Import
   datatypes operations host instantiation_spec type_preservation
-  instantiation_properties opsem properties list_extra.
+  instantiation_properties opsem properties list_extra
+  opsem_properties.
 
 From Stdlib Require Import
   Sets.Ensembles
@@ -1663,71 +1664,35 @@ Lemma reduce_trans_label : forall instr instr' hs hs' sr sr' fr fr' i (lh : lhol
   reduce_trans (hs, sr, fr, instr) (hs', sr', fr', instr') ->
   reduce_trans (hs, sr, fr, lfill lh instr) (hs', sr', fr', lfill lh instr').
 Proof.
-  intros.
-  apply clos_rt_rt1n in H.
-  remember (hs, sr, fr, instr) as x. remember (hs', sr', fr', instr') as x'.
-  generalize dependent hs. generalize dependent hs'.
-  revert fr fr' sr sr' instr instr'.
-  induction H; intros; subst.
-  - inv Heqx. apply rt_refl.
-  - destruct y as [[[? ?] ?] ?].
-    eapply rt_trans with (y := (?[hs], ?[sr], ?[f'], ?[instr])).
-    eapply rt_step. eapply r_label with (k:=i) (lh:=lh); eauto.
-    now apply IHclos_refl_trans_1n.
+  intros. now apply opsem_properties.reduce_trans_label.
 Qed.
 
 Lemma reduce_trans_label0 : forall instr instr' hs hs' sr sr' fr fr',
   reduce_trans (hs, sr, fr, instr) (hs', sr', fr', instr') ->
   reduce_trans (hs, sr, fr, [:: AI_label 0 [::] instr]) (hs', sr', fr', [:: AI_label 0 [::] instr']).
 Proof.
-  intros.
-  remember (LH_rec [] 0 [] (LH_base [] []) []) as lh.
-  have H' := reduce_trans_label instr instr' _ _ _ _ _ _ _ lh. subst lh. cbn in H'.
-  do 2! rewrite cats0 in H'. eapply rt_trans. eapply H'; auto. eassumption.
-  apply rt_refl.
+  intros. now apply opsem_properties.reduce_trans_label_arity.
 Qed.
 
 Lemma reduce_trans_label1 : forall instr instr' hs hs' sr sr' fr fr',
   reduce_trans (hs,  sr, fr, instr) (hs', sr', fr', instr') ->
   reduce_trans (hs,  sr, fr, [:: AI_label 1 [::] instr]) (hs', sr', fr', [:: AI_label 1 [::] instr']).
 Proof.
-  intros.
-  remember (LH_rec [] 1 [] (LH_base [] []) []) as lh.
-  have H' := reduce_trans_label instr instr' _ _ _ _ _ _ _ lh. subst lh. cbn in H'.
-  do 2! rewrite cats0 in H'. eapply rt_trans. eapply H'; auto. eassumption.
-  apply rt_refl.
+  intros. now apply opsem_properties.reduce_trans_label_arity.
 Qed.
 
 Lemma reduce_trans_frame : forall instr instr' hs hs' sr sr' fr fr' f0,
   reduce_trans (hs, sr, fr, instr) (hs', sr', fr', instr') ->
   reduce_trans (hs, sr, f0, [:: AI_frame 0 fr instr]) (hs', sr', f0, [:: AI_frame 0 fr' instr']).
 Proof.
-  intros.
-  apply clos_rt_rt1n in H.
-  remember (hs, sr, fr, instr) as x. remember (hs', sr', fr', instr') as x'.
-  generalize dependent hs. generalize dependent hs'. revert instr instr' fr fr' f0 sr sr'.
-  induction H; intros; subst.
-  - inv Heqx. apply rt_refl.
-  - destruct y as [[[? ?] ?] ?].
-    have IH := IHclos_refl_trans_1n _ _ _ _ _ _ _ _ Logic.eq_refl _ Logic.eq_refl.
-    eapply rt_trans with (y := (?[hs], ?[sr], f0, [:: AI_frame 0 ?[f'] ?[instr]])).
-    2: by apply IH.
-    eapply rt_step. now eapply r_frame.
+  intros. now apply opsem_properties.reduce_trans_frame.
 Qed.
 
 Lemma app_trans: forall s f es s' f' es' les hs hs',
   reduce_trans (hs, s, f, es) (hs', s', f', es') ->
   reduce_trans (hs, s, f, (es ++ les)) (hs', s', f', (es' ++ les)).
 Proof.
-  intros. apply clos_rt_rt1n in H. remember (hs, s, f, es) as x.
-  remember (hs', s', f', es') as x'. generalize dependent hs. generalize dependent hs'.
-  revert s s' f f' es es'. induction H; intros; subst.
-  - inv Heqx. apply rt_refl.
-  - destruct y as [[[hs0 s0] f0] es0].
-    eapply rt_trans with (y := (?[hs], ?[sr], ?[f'], ?[l])). apply rt_step.
-    eapply r_label with (k:=0) (lh:=LH_base [] les). apply H.
-    reflexivity. reflexivity.
-    apply IHclos_refl_trans_1n; auto.
+  intros. now apply opsem_properties.reduce_trans_app.
 Qed.
 
 Lemma app_trans_const : forall hs hs' s s' f f' es es' lconst,
@@ -1735,16 +1700,7 @@ Lemma app_trans_const : forall hs hs' s s' f f' es es' lconst,
   reduce_trans (hs, s, f, es) (hs', s', f', es') ->
   reduce_trans (hs, s, f, (lconst ++ es)) (hs', s', f', (lconst ++ es')).
 Proof.
-  intros ? ? ? ? ? ? ? ? ? Hconst Hred. apply clos_rt_rt1n in Hred.
-  remember (hs, s, f, es) as x. remember (hs', s', f', es') as x'.
-  generalize dependent hs. generalize dependent hs'. generalize dependent lconst.
-  revert s s' f f' es es'.
-  induction Hred; intros; subst.
-  - inv Heqx. apply rt_refl.
-  - destruct y as [[[hs'' s''] f''] es''].
-    eapply rt_trans with (y := (?[hs], ?[sr], ?[f'], ?[instr])).
-    apply rt_step. apply r_eliml. cbn. now rewrite Hconst. eassumption.
-    apply IHHred; auto.
+  intros. eapply opsem_properties.reduce_trans_const_app; eauto.
 Qed.
 
 
