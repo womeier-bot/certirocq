@@ -32,7 +32,7 @@ From CertiRocq Require Import
 From Wasm Require Import
   datatypes operations
   instantiation_spec instantiation_func instantiation_properties
-  properties list_extra.
+  properties list_extra store_operations_properties.
 
 From Stdlib Require Import List.
 
@@ -1470,13 +1470,7 @@ Lemma selem_drop_selem_same : forall sr sr' fr i elem,
   selem_drop sr (f_inst fr) i = Some sr' ->
   selem sr' (f_inst fr) i = Some (Build_eleminst T_funcref [::]).
 Proof.
-  unfold selem_drop, selem. intros.
-  destruct (lookup_N (inst_elems (f_inst fr)) i)=>//.
-  destruct (lookup_N (s_elems sr) e) eqn:He=>//.
-  injection H as ->. injection H0 as <-. cbn.
-  assert (N.to_nat e < length (s_elems sr)). {
-    apply nth_error_Some. unfold lookup_N in He. congruence. }
-  unfold lookup_N. eapply set_nth_nth_error_same. eassumption.
+  intros. exact (selem_drop_get_same H H0).
 Qed.
 
 Lemma selem_drop_selem_other : forall sr sr' fr i j elem,
@@ -1503,52 +1497,39 @@ Lemma selem_drop_preserves_stab : forall sr sr' fr i,
   selem_drop sr (f_inst fr) i = Some sr' ->
   stab sr (f_inst fr) 0%N = stab sr' (f_inst fr) 0%N.
 Proof.
-  unfold selem_drop, stab_elem. intros.
-  destruct (lookup_N (inst_elems (f_inst fr)) i)=>//.
-  destruct (lookup_N (s_elems sr) e)=>//.
-  injection H as <-.
-  by destruct (lookup_N (inst_tables (f_inst fr)) 0).
+  intros. symmetry.
+  eapply store_operations_properties.selem_drop_preserves_stab; eauto.
 Qed.
 
 Lemma selem_drop_preserves_stab_elem : forall sr sr' fr i j,
   selem_drop sr (f_inst fr) j = Some sr' ->
   stab_elem sr (f_inst fr) 0%N i = stab_elem sr' (f_inst fr) 0%N i.
 Proof.
-  unfold selem_drop, stab_elem. intros.
-  destruct (lookup_N (inst_elems (f_inst fr)) j)=>//.
-  destruct (lookup_N (s_elems sr) e)=>//.
-  injection H as <-.
-  by destruct (lookup_N (inst_tables (f_inst fr)) 0).
+  intros. symmetry.
+  eapply store_operations_properties.selem_drop_preserves_stab_elem; eauto.
 Qed.
 
 Lemma selem_drop_preserves_funcs : forall sr sr' fr i,
   selem_drop sr (f_inst fr) i = Some sr' ->
   s_funcs sr = s_funcs sr'.
 Proof.
-  unfold selem_drop, stab_elem. intros.
-  destruct (lookup_N (inst_elems (f_inst fr)) i)=>//.
-  destruct (lookup_N (s_elems sr) e)=>//.
-  by injection H as <-.
+  intros. symmetry. exact (proj1 (selem_drop_preserves_components H)).
 Qed.
 
 Lemma selem_drop_preserves_mems : forall sr sr' fr i,
   selem_drop sr (f_inst fr) i = Some sr' ->
   s_mems sr = s_mems sr'.
 Proof.
-  unfold selem_drop, stab_elem. intros.
-  destruct (lookup_N (inst_elems (f_inst fr)) i)=>//.
-  destruct (lookup_N (s_elems sr) e)=>//.
-  by injection H as <-.
+  intros. have [_ [_ [Hmems _]]] := selem_drop_preserves_components H.
+  symmetry. exact Hmems.
 Qed.
 
 Lemma selem_drop_preserves_globals : forall sr sr' fr i,
   selem_drop sr (f_inst fr) i = Some sr' ->
   s_globals sr = s_globals sr'.
 Proof.
-  unfold selem_drop, stab_elem. intros.
-  destruct (lookup_N (inst_elems (f_inst fr)) i)=>//.
-  destruct (lookup_N (s_elems sr) e)=>//.
-  by injection H as <-.
+  intros. have [_ [_ [_ [Hglobals _]]]] := selem_drop_preserves_components H.
+  symmetry. exact Hglobals.
 Qed.
 
 Lemma stab_update_stab : forall sr sr' fr i v,
@@ -1570,37 +1551,14 @@ Lemma stab_update_preserves_tab_size : forall sr sr' fr t t' i v,
   stab_update sr (f_inst fr) 0%N i v = Some sr' ->
   tab_size t = tab_size t'.
 Proof.
-  unfold stab, stab_update, tab_size. intros.
-  destruct (lookup_N (inst_tables (f_inst fr)) 0) eqn:Ht=>//.
-  destruct (lookup_N (s_tables sr) t0) eqn:Ht0=>//.
-  destruct ((i <? N.of_nat (Datatypes.length (tableinst_elem t1)))%N) eqn:Hsize=>//.
-  apply N.ltb_lt in Hsize.
-  assert (exists t, nth_error (tableinst_elem t1) (N.to_nat i) = Some t) as [x Hx]. {
-    apply notNone_Some. apply nth_error_Some. lia.
-  }
-
-  injection H1 as <-. injection H as ->. cbn in *. unfold lookup_N in H0.
-  erewrite set_nth_nth_error_same in H0; eauto.
-  injection H0 as <-. cbn.
-  now erewrite nth_error_set_nth_length.
+  intros. symmetry. exact (proj2 (stab_update_preserve_type_size H H0 H1)).
 Qed.
 
 Lemma stab_update_stab_elem_same : forall sr sr' fr i,
   stab_update sr (f_inst fr) 0%N i (VAL_ref_func i) = Some sr' ->
   stab_elem sr' (f_inst fr) 0%N i = Some (VAL_ref_func i).
 Proof.
-  unfold stab_update, stab_elem. intros.
-  destruct (lookup_N (inst_tables (f_inst fr)) 0) eqn:Ht=>//.
-  destruct (lookup_N (s_tables sr) t) eqn:Ht0=>//.
-  destruct ((i <? N.of_nat (tab_size t0))%N) eqn:Hsize=>//.
-  injection H as <-.
-  unfold lookup_N. cbn.
-  apply N.ltb_lt in Hsize. destruct t0.
-  cbn in Hsize.
-  assert (exists x, nth_error tableinst_elem (N.to_nat i) = Some x) as [x Hx].
-  { apply notNone_Some, nth_error_Some. lia. }
-  erewrite set_nth_nth_error_same; eauto. cbn.
-  erewrite set_nth_nth_error_same; eauto.
+  intros. eapply stab_update_elem_same; eauto.
 Qed.
 
 Lemma stab_update_stab_elem_other : forall sr sr' fr i j,
@@ -1608,15 +1566,7 @@ Lemma stab_update_stab_elem_other : forall sr sr' fr i j,
   stab_update sr (f_inst fr) 0%N i (VAL_ref_func i) = Some sr' ->
   stab_elem sr (f_inst fr) 0%N j = stab_elem sr' (f_inst fr) 0%N j.
 Proof.
-  unfold stab_update, stab_elem. intros.
-  destruct (lookup_N (inst_tables (f_inst fr)) 0) eqn:Ht=>//.
-  destruct (lookup_N (s_tables sr) t) eqn:Ht0=>//.
-  destruct ((i <? N.of_nat (tab_size t0))%N) eqn:Hsize=>//.
-  injection H0 as <-. cbn. unfold lookup_N.
-  erewrite set_nth_nth_error_same; eauto. cbn.
-  erewrite set_nth_nth_error_other; eauto. lia.
-  apply N.ltb_lt in Hsize. unfold tab_size in Hsize.
-  lia.
+  intros. symmetry. eapply stab_update_elem_other; eauto.
 Qed.
 
 Lemma stab_update_preserves_tt_elem_type : forall sr sr' fr t t' i f,
@@ -1626,59 +1576,39 @@ Lemma stab_update_preserves_tt_elem_type : forall sr sr' fr t t' i f,
   stab sr' (f_inst fr) 0%N = Some t' ->
   tt_elem_type (tableinst_type t') = T_funcref.
 Proof.
-  unfold stab, stab_update. intros.
-  destruct (lookup_N (inst_tables (f_inst fr)) 0) eqn:Ht=>//.
-  destruct (lookup_N (s_tables sr) t0) eqn:Ht0=>//.
-  injection H as ->.
-  destruct ((i <? N.of_nat (tab_size t))%N) eqn:Hsize=>//.
-  injection H1 as <-.
-  cbn in H2. unfold lookup_N in H2.
-  erewrite set_nth_nth_error_same in H2; eauto.
-  now injection H2 as <-.
+  intros. have [Htype _] := stab_update_preserve_type_size H H2 H1.
+  now rewrite Htype.
 Qed.
 
 Lemma stab_update_preserves_selem : forall sr sr' fr i v j,
   stab_update sr (f_inst fr) 0%N i v = Some sr' ->
   selem sr (f_inst fr) j = selem sr' (f_inst fr) j.
 Proof.
-  unfold stab_update. intros.
-  destruct (lookup_N (inst_tables (f_inst fr)) 0)=>//.
-  destruct (lookup_N (s_tables sr) t)=>//.
-  destruct ((i <? N.of_nat (tab_size t0))%N)=>//.
-  by injection H as <-.
+  intros. have [_ [_ [_ [Helems _]]]] := stab_update_preserves_components H.
+  unfold selem. now rewrite Helems.
 Qed.
 
 Lemma stab_update_preserves_funcs : forall sr sr' fr i v,
   stab_update sr (f_inst fr) 0%N i v = Some sr' ->
   s_funcs sr = s_funcs sr'.
 Proof.
-  unfold stab_update. intros.
-  destruct (lookup_N (inst_tables (f_inst fr)) 0)=>//.
-  destruct (lookup_N (s_tables sr) t)=>//.
-  destruct ((i <? N.of_nat (tab_size t0))%N)=>//.
-  by injection H as <-.
+  intros. symmetry. exact (proj1 (stab_update_preserves_components H)).
 Qed.
 
 Lemma stab_update_preserves_mems : forall sr sr' fr i v,
   stab_update sr (f_inst fr) 0%N i v = Some sr' ->
   s_mems sr = s_mems sr'.
 Proof.
-  unfold stab_update. intros.
-  destruct (lookup_N (inst_tables (f_inst fr)) 0)=>//.
-  destruct (lookup_N (s_tables sr) t)=>//.
-  destruct ((i <? N.of_nat (tab_size t0))%N)=>//.
-  by injection H as <-.
+  intros. have [_ [Hmems _]] := stab_update_preserves_components H.
+  symmetry. exact Hmems.
 Qed.
 
 Lemma stab_update_preserves_globals : forall sr sr' fr i v,
   stab_update sr (f_inst fr) 0%N i v = Some sr' ->
   s_globals sr = s_globals sr'.
 Proof.
-  unfold stab_update. intros.
-  destruct (lookup_N (inst_tables (f_inst fr)) 0)=>//.
-  destruct (lookup_N (s_tables sr) t)=>//.
-  destruct ((i <? N.of_nat (tab_size t0))%N)=>//.
-  by injection H as <-.
+  intros. have [_ [_ [Hglobals _]]] := stab_update_preserves_components H.
+  symmetry. exact Hglobals.
 Qed.
 
 (* strengthened version of post_instantiation_reduce *)
