@@ -11,10 +11,10 @@ WASMFILES=$(patsubst %, CertiRocq.Tests.tests.%.wasm, $(TESTS))
 STACKSIZE=$(shell ulimit -Hs)
 
 .PHONY: all default clean lib cleanlib
-.PHONY: tests primitive_unit_tests
-.PHONY: run run_tests run_primitive_unit_tests
+.PHONY: tests primitive_unit_tests foreign_import_tests
+.PHONY: run run_tests run_primitive_unit_tests run_foreign_import_tests
 
-all: run_tests run_primitive_unit_tests
+all: run_tests run_primitive_unit_tests run_foreign_import_tests
 
 $(WASMFILES): tests
 
@@ -33,13 +33,19 @@ tests: tests.v lib
 primitive_unit_tests: uint63_unit_tests.v lib
 	rocq c -quiet $(COQOPTS) $<
 
-run: run_tests run_primitive_unit_tests
+foreign_import_tests: foreign_imports.v
+	rocq c -quiet $(COQOPTS) $<
+
+run: run_tests run_primitive_unit_tests run_foreign_import_tests
 
 run_tests: $(WASMFILES)
 	./run_wasm_tests.py
 
 run_primitive_unit_tests: primitive_unit_tests
 	node js/run_uint63_unit_tests.js
+
+run_foreign_import_tests: foreign_import_tests
+	node js/run_foreign_import_tests.mjs
 
 clean:
 	rm -f *.wat *.wasm *.cwasm *.tests.*.js *.ir
