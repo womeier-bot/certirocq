@@ -32,7 +32,7 @@ From CertiRocq Require Import
 From Wasm Require Import
   datatypes operations
   instantiation_spec instantiation_func instantiation_properties
-  properties.
+  properties list_extra.
 
 From Stdlib Require Import List.
 
@@ -900,7 +900,7 @@ Proof.
         apply Forall2_spec.
         { rewrite length_map length_is_size length_is_size
             size_map -length_is_size.
-          now erewrite <- mapi_length.
+          now erewrite <- mapi_length_compat.
         }
         intros ?? [t1s t2s] Hnth1 Hnth2. cbn. unfold module_func_typing.
         repeat split =>//.
@@ -995,7 +995,7 @@ Proof.
       apply Forall2_app.
       { (* fns *)
         intros. cbn.
-        apply Forall2_spec. { repeat rewrite length_map. now erewrite <-mapi_length. }
+        apply Forall2_spec. { repeat rewrite length_map. now erewrite <-mapi_length_compat. }
         intros ??? Hnth1 Hnth2. rewrite nth_error_map in Hnth2.
         destruct (nth_error fns n) eqn:Hnth =>//.
         rewrite nth_error_map in Hnth1.
@@ -1081,7 +1081,7 @@ destruct H' as [HnoDup H_].
     injection HallocM as <-.
     apply elems_instantiate. subst inst. cbn.
     rewrite Nat.add_comm. rewrite length_map.
-    unfold unique_export_names. now erewrite <-mapi_length.
+    unfold unique_export_names. now erewrite <-mapi_length_compat.
   - by rewrite cats0.
 Unshelve. all: apply (Tf [] []).
 Qed.
@@ -1347,7 +1347,7 @@ Proof.
      - cbn. rewrite -E0. cbn.
        do 2! rewrite length_map.
        inv HtransFns.
-       unfold unique_export_names. erewrite <-mapi_length; eauto.
+       unfold unique_export_names. erewrite <-mapi_length_compat; eauto.
        erewrite <- translate_functions_length; eauto.
        unfold max_num_functions in HfnsLength. simpl_modulus. cbn. lia.
      - cbn. rewrite F5. rewrite iota_N_length. unfold num_custom_funs.
@@ -1391,7 +1391,7 @@ Proof.
     apply translate_functions_length in HtransFns. split.
     - intros. erewrite init_elems_effect; eauto.
       f_equal; lia. rewrite F1.
-      unfold unique_export_names. erewrite <- mapi_length; eauto.
+      unfold unique_export_names. erewrite <- mapi_length_compat; eauto.
       by rewrite Nat.add_comm. congruence.
     - rewrite F5. cbn. congruence.
   }
@@ -1404,7 +1404,7 @@ Proof.
   split. (* inst_funcs (f_inst f) *)
   { rewrite F1. repeat f_equal.
     inv HtransFns; auto.
-    unfold unique_export_names. erewrite <-mapi_length;eauto.
+    unfold unique_export_names. erewrite <-mapi_length_compat;eauto.
     symmetry. eapply translate_functions_length. eassumption. }
   split. (* val relation holds for functions *)
   { intros. apply notNone_Some in H. destruct H as [[[v' ys'] e''] Hfd].
