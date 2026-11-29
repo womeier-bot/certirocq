@@ -900,14 +900,14 @@ Proof.
         apply Forall2_spec.
         { rewrite length_map length_is_size length_is_size
             size_map -length_is_size.
-          now erewrite <- mapi_length_compat.
+          now rewrite list_extra.mapi_length.
         }
         intros ?? [t1s t2s] Hnth1 Hnth2. cbn. unfold module_func_typing.
         repeat split =>//.
         rewrite nth_error_map in Hnth1. simpl in Hfuns.
         unfold unique_export_names in Hnth1.
-        destruct (nth_error fns n) eqn:Hin. 2:{ by rewrite mapi_nth_error_None in Hnth1. }
-        erewrite mapi_nth_error in Hnth1; eauto. cbn in Hnth1.
+        rewrite nth_error_mapi in Hnth1.
+        destruct (nth_error fns n) eqn:Hin; cbn in Hnth1; last discriminate.
         destruct m. injection Hnth1 as <-<-<-.
         rewrite nth_error_map in Hnth2. rewrite Hin in Hnth2.
         injection Hnth2 as Hnth2. subst t1s t2s.
@@ -995,12 +995,12 @@ Proof.
       apply Forall2_app.
       { (* fns *)
         intros. cbn.
-        apply Forall2_spec. { repeat rewrite length_map. now erewrite <-mapi_length_compat. }
+        apply Forall2_spec. { repeat rewrite length_map. now rewrite list_extra.mapi_length. }
         intros ??? Hnth1 Hnth2. rewrite nth_error_map in Hnth2.
         destruct (nth_error fns n) eqn:Hnth =>//.
         rewrite nth_error_map in Hnth1.
         unfold unique_export_names in Hnth1.
-        erewrite mapi_nth_error in Hnth1; eauto. cbn in Hnth1.
+        rewrite nth_error_mapi Hnth in Hnth1. cbn in Hnth1.
         destruct m. injection Hnth1 as <-<-.
         injection Hnth2 as <-.
         assert (n = N.to_nat (fidx w) - num_custom_funs). {
@@ -1081,7 +1081,7 @@ destruct H' as [HnoDup H_].
     injection HallocM as <-.
     apply elems_instantiate. subst inst. cbn.
     rewrite Nat.add_comm. rewrite length_map.
-    unfold unique_export_names. now erewrite <-mapi_length_compat.
+    unfold unique_export_names. now rewrite list_extra.mapi_length.
   - by rewrite cats0.
 Unshelve. all: apply (Tf [] []).
 Qed.
@@ -1347,7 +1347,7 @@ Proof.
      - cbn. rewrite -E0. cbn.
        do 2! rewrite length_map.
        inv HtransFns.
-       unfold unique_export_names. erewrite <-mapi_length_compat; eauto.
+       unfold unique_export_names. rewrite list_extra.mapi_length.
        erewrite <- translate_functions_length; eauto.
        unfold max_num_functions in HfnsLength. simpl_modulus. cbn. lia.
      - cbn. rewrite F5. rewrite iota_N_length. unfold num_custom_funs.
@@ -1391,7 +1391,7 @@ Proof.
     apply translate_functions_length in HtransFns. split.
     - intros. erewrite init_elems_effect; eauto.
       f_equal; lia. rewrite F1.
-      unfold unique_export_names. erewrite <- mapi_length_compat; eauto.
+      unfold unique_export_names. rewrite list_extra.mapi_length.
       by rewrite Nat.add_comm. congruence.
     - rewrite F5. cbn. congruence.
   }
@@ -1404,7 +1404,7 @@ Proof.
   split. (* inst_funcs (f_inst f) *)
   { rewrite F1. repeat f_equal.
     inv HtransFns; auto.
-    unfold unique_export_names. erewrite <-mapi_length_compat;eauto.
+    unfold unique_export_names. rewrite list_extra.mapi_length.
     symmetry. eapply translate_functions_length. eassumption. }
   split. (* val relation holds for functions *)
   { intros. apply notNone_Some in H. destruct H as [[[v' ys'] e''] Hfd].
@@ -1436,7 +1436,7 @@ Proof.
 
     do 2! rewrite nth_error_map.
     unfold unique_export_names.
-    erewrite mapi_nth_error; eauto.
+    rewrite nth_error_mapi H2.
     cbn. f_equal. unfold gen_func_instance.
     rewrite F0. cbn. f_equal. rewrite H4.
     assert (HtypeBound : (type func <= 100)%N). {

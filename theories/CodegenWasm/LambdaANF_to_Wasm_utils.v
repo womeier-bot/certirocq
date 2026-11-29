@@ -234,15 +234,6 @@ Proof.
   - cbn. by rewrite -IHxs.
 Qed.
 
-(** Compatibility with the former equation-premise API. *)
-Lemma mapi_length_compat {A B} : forall xs (f : nat -> A -> B) ys,
-  mapi f xs = ys ->
-  length xs = length ys.
-Proof.
-  intros xs f ys <-.
-  symmetry. apply list_extra.mapi_length.
-Qed.
-
 Lemma drop_is_skipn {A} : forall l n, @drop A n l = List.skipn n l.
 Proof.
   induction l; intros; auto.
@@ -1118,21 +1109,6 @@ Proof.
 Qed.
 
 
-Lemma store_length (m m': meminst) (n: N) (off: static_offset) (bs: bytes) :
-  store m n off bs (length bs) = Some m' ->
-  mem_length m = mem_length m'.
-Proof.
-  intro H. exact (proj2 (store_preserve_type_length H)).
-Qed.
-
-Lemma enough_space_to_store m k off bs :
-  (k + off + N.of_nat (length bs) <= mem_length m)%N ->
-  store m k off bs (length bs) <> None.
-Proof.
-  intro H. destruct (store_success bs H) as [m' Hstore].
-  congruence.
-Qed.
-
 Definition load_i32 m addr : option value_num :=
   match load m addr 0%N 4 with (* offset: 0, 4 bytes *)
   | None => None
@@ -1174,100 +1150,10 @@ Definition wasm_value_to_i32 (v : wasm_value) :=
 (* memory TODO cleanup/automate *)
 
 
-Lemma nth_error_iota : forall len m n,
-  Nat.lt n len -> List.nth_error (iota m len) n = Some (Nat.add m n).
-Proof.
-  induction len; intros m n Hlt; first lia.
-  destruct n; cbn.
-  - by rewrite Nat.add_0_r.
-  - rewrite IHlen; last lia. f_equal. lia.
-Qed.
-
-Lemma write_bytes_read_bytes : forall mt md addr bs m0,
-  write_bytes md addr bs = Some m0 ->
-  read_bytes {| meminst_type := mt; meminst_data := m0 |} addr (length bs) = Some bs.
-Proof.
-  intros. eapply memory_operations_properties.write_bytes_read_bytes; eauto.
-Qed.
-
 Lemma bytes_takefill_id : forall n bs, length bs = n -> bytes_takefill #00 n bs = bs.
 Proof.
   intros n bs Hlen. unfold bytes_takefill.
   rewrite Hlen Nat.ltb_irrefl -Hlen. apply List.firstn_all.
-Qed.
-
-Lemma in_iota_lt : forall len m n,
-  List.In n (iota m len) -> Nat.lt n (Nat.add m len).
-Proof.
-  induction len; intros m n Hin; cbn in Hin; first by [].
-  destruct Hin as [->|Hin]; first lia.
-  apply IHlen in Hin. lia.
-Qed.
-
-(* A write that lies entirely above the read range doesn't affect the read. *)
-Lemma write_bytes_read_bytes_ne : forall mt md addr bs m0 a len,
-  write_bytes md addr bs = Some m0 ->
-  (a + N.of_nat len <= addr)%N ->
-  read_bytes {| meminst_type := mt; meminst_data := m0 |} a len
-  = read_bytes {| meminst_type := mt; meminst_data := md |} a len.
-Proof.
-  intros. eapply write_bytes_read_bytes_disjoint; eauto.
-Qed.
-
-Lemma write_bytes_read_bytes_i32 : forall m addr v m0,
-  length v = 4 ->
-  write_bytes (meminst_data m) addr (bytes_takefill #00 4 v) = Some m0 ->
-  read_bytes {| meminst_type := meminst_type m; meminst_data := m0 |} addr 4 = Some v.
-Proof.
-  intros m addr v m0 Hlen Hw.
-  rewrite (bytes_takefill_id _ _ Hlen) in Hw.
-  have Hres : read_bytes {| meminst_type := meminst_type m; meminst_data := m0 |}
-                addr (length v) = Some v
-    by apply: write_bytes_read_bytes; exact Hw.
-  by rewrite Hlen in Hres.
-Qed.
-
-Lemma store_load_i32 : forall m m' addr v,
-  length v = 4 ->
-  store m addr 0%N v 4 = Some m' ->
-  load_i32 m' addr = Some (wasm_deserialise v T_i32).
-Proof.
-  unfold load_i32, store, write_bytes_meminst. intros.
-  destruct (addr + 0 + N.of_nat 4 <=? mem_length m)%N eqn:Hlen=>//.
-  destruct (write_bytes _ _ _) eqn:Hby=>//. inv H0.
-  unfold load. cbn.
-  have Hlen' := (write_bytes_gen_preserve_length Hby). unfold mem_length in *. cbn.
-  destruct (addr + 4 <=? memory.mem_length m0)%N eqn:Hlen''; try lia.
-  cbn.
-  now erewrite write_bytes_read_bytes_i32.
-Qed.
-
-
-Lemma write_bytes_read_bytes_i64 : forall m addr v m0,
-  length v = 8 ->
-  write_bytes (meminst_data m) addr (bytes_takefill #00 8 v) = Some m0 ->
-  read_bytes {| meminst_type := meminst_type m; meminst_data := m0 |} addr 8 = Some v.
-Proof.
-  intros m addr v m0 Hlen Hw.
-  rewrite (bytes_takefill_id _ _ Hlen) in Hw.
-  have Hres : read_bytes {| meminst_type := meminst_type m; meminst_data := m0 |}
-                addr (length v) = Some v
-    by apply: write_bytes_read_bytes; exact Hw.
-  by rewrite Hlen in Hres.
-Qed.
-
-Lemma store_load_i64 : forall m m' addr v,
-  length v = 8 ->
-  store m addr 0%N v 8 = Some m' ->
-  load_i64 m' addr = Some (wasm_deserialise v T_i64).
-Proof.
-  unfold load_i64, store, write_bytes_meminst. intros.
-  destruct (addr + 0 + N.of_nat 8 <=? mem_length m)%N eqn:Hlen=>//.
-  destruct (write_bytes _ _ _) eqn:Hby=>//. inv H0.
-  unfold load. cbn.
-  have Hlen' := (write_bytes_gen_preserve_length Hby). unfold mem_length in *. cbn.
-  destruct (addr + 8 <=? memory.mem_length m0)%N eqn:Hlen''; try lia.
-  now erewrite write_bytes_read_bytes_i64.
 Qed.
 
 Lemma enough_space_to_load m k :
@@ -1304,38 +1190,6 @@ Proof.
   all: exfalso; eapply mem_lookup_ib; eauto; lia.
 Qed.
 
-Lemma store_lim_max : forall (m m' : meminst) v x l,
-   store m x 0%N v l = Some m' ->
-   m.(meminst_type).(lim_max) = m'.(meminst_type).(lim_max).
-Proof.
-  intros. have [Htype _] := store_preserve_type_length H.
-  now rewrite Htype.
-Qed.
-
-Lemma mem_grow_length : forall (m m' : meminst) sgrow,
-  mem_grow m sgrow = Some m' ->
-  mem_length m' = ((sgrow * 65536) + mem_length m)%N.
-Proof.
-  intros. have [Hlen _] := mem_grow_effect H.
-  unfold page_size in Hlen. lia.
-Qed.
-
-Lemma mem_grow_mem_size : forall (m m' : meminst) sgrow,
-  mem_grow m sgrow = Some m' ->
-  mem_size m' = (sgrow + mem_size m)%N.
-Proof.
-  intros. rewrite (memory_operations_properties.mem_grow_mem_size H). lia.
-Qed.
-
-Lemma mem_grow_lim_max : forall n m m' bytes,
-  mem_grow m bytes = Some m' ->
-  m.(meminst_type).(lim_max) = Some n ->
-  m'.(meminst_type).(lim_max) = Some n.
-Proof.
-  intros. have [_ [Htype _]] := mem_grow_effect H.
-  rewrite Htype. simpl. assumption.
-Qed.
-
 Lemma smem_grow_funcs : forall sr fr bytes sr' size,
   smem_grow sr (f_inst fr) bytes = Some (sr', size) ->
   s_funcs sr = s_funcs sr'.
@@ -1356,21 +1210,6 @@ Proof.
   destruct (mem_grow m0 bytes)=>//. inv H. reflexivity.
 Qed.
 
-Lemma mem_grow_load : forall a m m' maxlim,
-  (m.(meminst_type).(lim_max) = Some maxlim)%N ->
-  mem_grow m 1 = Some m' ->
-  (a + 8 <= mem_length m)%N ->
-  load_i32 m a = load_i32 m' a /\ load_i64 m a = load_i64 m' a.
-Proof.
-  intros a m m' maxlim _ Hg Hbound.
-  unfold load_i32, load_i64.
-  have H32 := memory_operations_properties.mem_grow_load
-    (addr := a) (off := 0%N) (width := 4%N) Hg ltac:(lia).
-  have H64 := memory_operations_properties.mem_grow_load
-    (addr := a) (off := 0%N) (width := 8%N) Hg ltac:(lia).
-  now rewrite H32 H64.
-Qed.
-
 Lemma mem_length_upper_bound : forall m,
   (mem_size m <= max_mem_pages)%N ->
   (mem_length m <= (max_mem_pages + 1) * page_size)%N.
@@ -1388,100 +1227,6 @@ Proof.
   rewrite Z.div_add in Hn; lia.
 Qed.
 
-
-Lemma load_store_load_i32 : forall m m' a1 a2 v w,
-  length w = 4 ->
-  (a1 + 4 <= a2)%N ->
-  load_i32 m a1 = Some v ->
-  store m a2 0%N w 4 = Some m' ->
-  load_i32 m' a1 = Some v.
-Proof.
-  intros m m' a1 a2 v w Hlw Hdisj Hload Hstore.
-  unfold store, write_bytes_meminst in Hstore.
-  destruct (_ <=? _)%N eqn:Hlen=>//.
-  destruct (write_bytes _ _ _) eqn:Hwrite=>//. inv Hstore.
-  have Hlen' := write_bytes_gen_preserve_length Hwrite.
-  unfold load_i32, load in *.
-  replace (mem_length {| meminst_type := meminst_type m; meminst_data := m0 |})
-     with (mem_length m) by (unfold mem_length; cbn; congruence).
-  destruct (_ <=? _)%N eqn:Hlen2=>//.
-  rewrite (write_bytes_read_bytes_ne _ _ _ _ _ _ _ Hwrite); last (cbn; lia).
-  exact Hload.
-Qed.
-
-
-(* TODO: The following helper lemmas may be removed in the future
-   once the new memory model in WasmCert has been finalized.
-   Then reduce verbosity.
-*)
-Lemma load_store_load_i32' : forall m m' a1 a2 v w,
-  length w = 8 ->
-  (a1 + 4 <= a2)%N ->
-  load_i32 m a1 = Some v ->
-  store m a2 0%N w 8 = Some m' ->
-  load_i32 m' a1 = Some v.
-Proof.
-  intros m m' a1 a2 v w Hlw Hdisj Hload Hstore.
-  unfold store, write_bytes_meminst in Hstore.
-  destruct (_ <=? _)%N eqn:Hlen=>//.
-  destruct (write_bytes _ _ _) eqn:Hwrite=>//. inv Hstore.
-  have Hlen' := write_bytes_gen_preserve_length Hwrite.
-  unfold load_i32, load in *.
-  replace (mem_length {| meminst_type := meminst_type m; meminst_data := m0 |})
-     with (mem_length m) by (unfold mem_length; cbn; congruence).
-  destruct (_ <=? _)%N eqn:Hlen2=>//.
-  rewrite (write_bytes_read_bytes_ne _ _ _ _ _ _ _ Hwrite); last (cbn; lia).
-  exact Hload.
-Qed.
-
-
-Lemma load_store_load_i64 : forall m m' a1 a2 v w,
-  length w = 4 ->
-  (a1 + 8 <= a2)%N ->
-  load_i64 m a1 = Some v ->
-  store m a2 0%N w 4 = Some m' ->
-  load_i64 m' a1 = Some v.
-Proof.
-  intros m m' a1 a2 v w Hlw Hdisj Hload Hstore.
-  unfold store, write_bytes_meminst in Hstore.
-  destruct (_ <=? _)%N eqn:Hlen=>//.
-  destruct (write_bytes _ _ _) eqn:Hwrite=>//. inv Hstore.
-  have Hlen' := write_bytes_gen_preserve_length Hwrite.
-  unfold load_i64, load in *.
-  replace (mem_length {| meminst_type := meminst_type m; meminst_data := m0 |})
-     with (mem_length m) by (unfold mem_length; cbn; congruence).
-  destruct (_ <=? _)%N eqn:Hlen2=>//.
-  rewrite (write_bytes_read_bytes_ne _ _ _ _ _ _ _ Hwrite); last (cbn; lia).
-  exact Hload.
-Qed.
-
-Lemma load_store_load_i64' : forall m m' a1 a2 v w,
-  length w = 8 ->
-  (a1 + 8 <= a2)%N ->
-  load_i64 m a1 = Some v ->
-  store m a2 0%N w 8 = Some m' ->
-  load_i64 m' a1 = Some v.
-Proof.
-  intros m m' a1 a2 v w Hlw Hdisj Hload Hstore.
-  unfold store, write_bytes_meminst in Hstore.
-  destruct (_ <=? _)%N eqn:Hlen=>//.
-  destruct (write_bytes _ _ _) eqn:Hwrite=>//. inv Hstore.
-  have Hlen' := write_bytes_gen_preserve_length Hwrite.
-  unfold load_i64, load in *.
-  replace (mem_length {| meminst_type := meminst_type m; meminst_data := m0 |})
-     with (mem_length m) by (unfold mem_length; cbn; congruence).
-  destruct (_ <=? _)%N eqn:Hlen2=>//.
-  rewrite (write_bytes_read_bytes_ne _ _ _ _ _ _ _ Hwrite); last (cbn; lia).
-  exact Hload.
-Qed.
-
-
-(* taken from iriswasm (deserialise_bits) *)
-Lemma deserialise_serialise v t :
-  typeof_num v == t -> wasm_deserialise (serialise_num v) t = v.
-Proof.
-  apply memory_operations_properties.deserialise_serialise.
-Qed.
 
 (* global vars *)
 
@@ -1549,104 +1294,6 @@ Proof.
   intros; subst sr'.
   unfold upd_s_mem, sglob_val, sglob, sglob_ind in H |- *; cbn.
   now destruct (lookup_N (inst_globals (f_inst fr))) eqn:Hinstglob.
-Qed.
-
-Lemma store_offset_eq : forall m addr off w,
-  store m addr off (serialise_num w) (length (serialise_num w)) =
-  store m (addr + off) 0%N (serialise_num w) (length (serialise_num w)).
-Proof.
-  intros. apply memory_operations_properties.store_offset_eq.
-Qed.
-
-
-Lemma reduce_trans_label : forall instr instr' hs hs' sr sr' fr fr' i (lh : lholed i),
-  reduce_trans (hs, sr, fr, instr) (hs', sr', fr', instr') ->
-  reduce_trans (hs, sr, fr, lfill lh instr) (hs', sr', fr', lfill lh instr').
-Proof.
-  intros. now apply opsem_properties.reduce_trans_label.
-Qed.
-
-Lemma reduce_trans_label0 : forall instr instr' hs hs' sr sr' fr fr',
-  reduce_trans (hs, sr, fr, instr) (hs', sr', fr', instr') ->
-  reduce_trans (hs, sr, fr, [:: AI_label 0 [::] instr]) (hs', sr', fr', [:: AI_label 0 [::] instr']).
-Proof.
-  intros. now apply opsem_properties.reduce_trans_label_arity.
-Qed.
-
-Lemma reduce_trans_label1 : forall instr instr' hs hs' sr sr' fr fr',
-  reduce_trans (hs,  sr, fr, instr) (hs', sr', fr', instr') ->
-  reduce_trans (hs,  sr, fr, [:: AI_label 1 [::] instr]) (hs', sr', fr', [:: AI_label 1 [::] instr']).
-Proof.
-  intros. now apply opsem_properties.reduce_trans_label_arity.
-Qed.
-
-Lemma reduce_trans_frame : forall instr instr' hs hs' sr sr' fr fr' f0,
-  reduce_trans (hs, sr, fr, instr) (hs', sr', fr', instr') ->
-  reduce_trans (hs, sr, f0, [:: AI_frame 0 fr instr]) (hs', sr', f0, [:: AI_frame 0 fr' instr']).
-Proof.
-  intros. now apply opsem_properties.reduce_trans_frame.
-Qed.
-
-Lemma app_trans: forall s f es s' f' es' les hs hs',
-  reduce_trans (hs, s, f, es) (hs', s', f', es') ->
-  reduce_trans (hs, s, f, (es ++ les)) (hs', s', f', (es' ++ les)).
-Proof.
-  intros. now apply opsem_properties.reduce_trans_app.
-Qed.
-
-Lemma app_trans_const : forall hs hs' s s' f f' es es' lconst,
-  const_list lconst ->
-  reduce_trans (hs, s, f, es) (hs', s', f', es') ->
-  reduce_trans (hs, s, f, (lconst ++ es)) (hs', s', f', (lconst ++ es')).
-Proof.
-  intros. eapply opsem_properties.reduce_trans_const_app; eauto.
-Qed.
-
-
-Lemma decode_int32_bounds : forall b m addr,
-  load m addr 0%N 4 = Some b ->
-  (-1 < decode_int b < Wasm_int.Int32.modulus)%Z.
-Proof.
-  intros.
-  (* length b = 4 bytes *)
-  unfold load in H.
-  destruct (addr + (0 + 4) <=? mem_length m)%N=>//.
-  unfold read_bytes in H. cbn in H.
-  destruct (mem_lookup (addr + 0 + 0)%N (meminst_data m))=>//.
-  destruct (mem_lookup (addr + 0 + 1)%N (meminst_data m))=>//.
-  destruct (mem_lookup (addr + 0 + 2)%N (meminst_data m))=>//.
-  destruct (mem_lookup (addr + 0 + 3)%N (meminst_data m))=>//.
-  inv H.
-  unfold decode_int, int_of_bytes, rev_if_be, Wasm_int.Int32.modulus, two_power_nat.
-  destruct Archi.big_endian;
-    destruct b0, b1, b2, b3; cbn;
-      unfold Byte.modulus, Byte.wordsize, two_power_nat, Wordsize_8.wordsize in *;
-        cbn in *; lia.
-Qed.
-
-Lemma decode_int64_bounds : forall b m addr,
-  load m addr 0%N 8 = Some b ->
-  (-1 < decode_int b < Wasm_int.Int64.modulus)%Z.
-Proof.
-  intros.
-  (* length b = 8 bytes *)
-  unfold load in H.
-  destruct (addr + (0 + 8) <=? mem_length m)%N=>//.
-  unfold read_bytes in H. cbn in H.
-  destruct (mem_lookup (addr + 0 + 0)%N (meminst_data m))=>//.
-  destruct (mem_lookup (addr + 0 + 1)%N (meminst_data m))=>//.
-  destruct (mem_lookup (addr + 0 + 2)%N (meminst_data m))=>//.
-  destruct (mem_lookup (addr + 0 + 3)%N (meminst_data m))=>//.
-  destruct (mem_lookup (addr + 0 + 4)%N (meminst_data m))=>//.
-  destruct (mem_lookup (addr + 0 + 5)%N (meminst_data m))=>//.
-  destruct (mem_lookup (addr + 0 + 6)%N (meminst_data m))=>//.
-  destruct (mem_lookup (addr + 0 + 7)%N (meminst_data m))=>//.
-  inv H.
-  unfold decode_int, int_of_bytes, rev_if_be, Wasm_int.Int64.modulus, two_power_nat.
-  destruct Archi.big_endian;
-    destruct b0, b1, b2, b3, b4, b5, b6, b7; cbn;
-      unfold Byte.modulus, Byte.wordsize, two_power_nat, Wordsize_8.wordsize in *;
-        cbn in *; lia.
 Qed.
 
 Lemma lholed_nested_label : forall k (lh : lholed k) es es',

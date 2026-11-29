@@ -23,7 +23,7 @@ From compcert Require Import
 
 From Wasm Require Import
   datatypes operations host opsem
-  type_preservation properties common numerics.
+  type_preservation properties common numerics opsem_properties memory_operations_properties.
 
 Import ssreflect eqtype ssrbool eqtype.
 Import LambdaANF.toplevel LambdaANF.term compM.
@@ -192,9 +192,9 @@ Ltac solve_eq x y :=
 
 Local Ltac reduce_under_label:=
   eapply rt_trans;
-  [try apply app_trans|];
-  [try apply app_trans_const; auto|];
-  [try eapply reduce_trans_label1|].
+  [try apply reduce_trans_app|];
+  [try apply reduce_trans_const_app; auto|];
+  [try eapply reduce_trans_label_arity with (n := 1) (cont := [::])|].
 
 Ltac Zify.zify_post_hook ::= Z.div_mod_to_equations.
 
@@ -231,7 +231,7 @@ Proof.
   assert (Hsrmem: lookup_N (s_mems sr) 0 = Some m)
       by now unfold smem in Hm; rewrite Hmeminst in Hm; cbn in Hm; destruct (s_mems sr).
   assert (Hstore: exists m', store m addr off (serialise_num v) (length (serialise_num v)) = Some m').
-  { destruct v; apply notNone_Some, enough_space_to_store; cbn in *; unfold_serialise; cbn; lia. }
+  { destruct v; apply store_success; cbn in *; unfold_serialise; cbn; lia. }
   destruct Hstore as [m' Hstore].
   remember (upd_s_mem sr (set_nth m' sr.(s_mems) (N.to_nat 0) m')) as sr'.
   assert (Hsmem_store : smem_store sr (f_inst fr) addr off v (typeof_num v) = Some sr'). {
@@ -257,28 +257,20 @@ Proof.
   do 4 (split; auto). { (* INV *)
     apply update_mem_preserves_INV with (vd:=m') (s:=sr) (m:=m) (m':=m'); auto.
     - lia.
-    - rewrite store_offset_eq in Hstore. eapply store_lim_max in Hstore.
+    - have [Htype _] := store_preserve_type_length Hstore.
       congruence.
     - exists size. split; auto.
       now rewrite /mem_size -Hmemlength'.
   }
   split. { (* all i32 values in mem are preserved *)
     intros.
-    assert (exists v', load_i32 m a = Some v') as Hex. by apply enough_space_to_load; lia.
-    destruct Hex as [v' Hv']; rewrite Hv'; symmetry; destruct v; rewrite store_offset_eq in Hstore.
-    - now eapply load_store_load_i32 in Hstore.
-    - now eapply load_store_load_i32' in Hstore.
-    - now eapply load_store_load_i32 in Hstore.
-    - now eapply load_store_load_i32' in Hstore.
+    unfold load_i32.
+    erewrite (store_load_disjoint Hstore); [reflexivity|left; lia].
   }
   split. { (* all i64 values in mem are preserved *)
     intros.
-    assert (exists v', load_i64 m a = Some v') as Hex by now apply enough_space_to_load_i64; lia.
-    destruct Hex as [v' Hv']; rewrite Hv'; symmetry; destruct v; rewrite store_offset_eq in Hstore.
-    - now eapply load_store_load_i64 in Hstore.
-    - now eapply load_store_load_i64' in Hstore.
-    - now eapply load_store_load_i64 in Hstore.
-    - now eapply load_store_load_i64' in Hstore.
+    unfold load_i64.
+    erewrite (store_load_disjoint Hstore); [reflexivity|left; lia].
   }
   unfold smem_store in Hsmem_store.
   destruct (lookup_N (inst_mems (f_inst fr)) 0). 2: discriminate.
@@ -396,15 +388,18 @@ Proof with eassumption.
   repeat (split; auto).
   - (* Result can be loaded as an i64 from address gmp *)
     rewrite <-Hpres64_3, <-Hpres64_2, <-HdesRes; try lia.
-    now eapply store_load_i64 with (m:=m); subst res_val.
+    subst res_val. rewrite length_serialise_num_i64 in Hstore1.
+    unfold load_i64. rewrite (store_load Hstore1) bytes_takefill_id; auto.
   - (* The ordinal can be loaded as an i32 from address gmp + 8 *)
     replace (VAL_int32 (N_to_i32 ord)) with ord_val by now cbn.
     rewrite <-Hpres32_3, <-HdesOrd; try lia.
-    now apply store_load_i32 with (m:=m1); subst ord_val; rewrite store_offset_eq in Hstore2.
+    subst ord_val. rewrite length_serialise_num_i32 store_offset_eq in Hstore2. unfold load_i32.
+    rewrite (store_load Hstore2) bytes_takefill_id; auto.
   - (* The address of the result (gmp) can be loaded from address gmp + 12 *)
     replace (VAL_int32 (N_to_i32 gmp)) with res_addr by auto.
     rewrite <-HdesResAddr; try lia.
-    now apply store_load_i32 with (m:=m2); subst res_addr; rewrite store_offset_eq in Hstore3.
+    subst res_addr. rewrite length_serialise_num_i32 store_offset_eq in Hstore3. unfold load_i32.
+    rewrite (store_load Hstore3) bytes_takefill_id; auto.
   - (* Functions in the store are preserved*)
     rewrite Hsfs1 Hsfs2 Hsfs_3. now eapply update_global_preserves_funcs.
   - (* Length of memory is preserved *)
@@ -1176,19 +1171,24 @@ Proof with eassumption.
   repeat (split; auto).
   - (* Load p1 *)
     rewrite <-Hpres64_5, <-Hpres64_4, <-Hpres64_3, <-Hpres64_2, <-Hdesp1; try lia.
-    eapply store_load_i64 with (m:=m); auto.
+    rewrite length_serialise_num_i64 in Hstore1.
+    unfold load_i64. rewrite (store_load Hstore1) bytes_takefill_id; auto.
   - (* Load p2 *)
     rewrite <-Hpres64_5, <-Hpres64_4, <-Hpres64_3, <-Hdesp2; try lia.
-    eapply store_load_i64 with (m:=m1); rewrite store_offset_eq in Hstore2; auto.
+    rewrite length_serialise_num_i64 store_offset_eq in Hstore2. unfold load_i64.
+    rewrite (store_load Hstore2) bytes_takefill_id; auto.
   - (* The ordinal can be loaded as an i32 from address gmp + 16 *)
     rewrite <-Hpres32_5, <-Hpres32_4, <-HdesOrd; try lia.
-    eapply store_load_i32 with (m:=m2); rewrite store_offset_eq in Hstore3; auto.
+    rewrite length_serialise_num_i32 store_offset_eq in Hstore3. unfold load_i32.
+    rewrite (store_load Hstore3) bytes_takefill_id; auto.
   - (* The address of the result (gmp) can be loaded from address gmp + 20 *)
     rewrite <-Hpres32_5, <-Hdesp1Addr; try lia.
-    apply store_load_i32 with (m:=m3); rewrite store_offset_eq in Hstore4; eauto.
+    rewrite length_serialise_num_i32 store_offset_eq in Hstore4. unfold load_i32.
+    rewrite (store_load Hstore4) bytes_takefill_id; auto.
   - (* The address of the result (gmp) can be loaded from address gmp + 20 *)
     rewrite <-Hdesp2Addr; try lia.
-    apply store_load_i32 with (m:=m4); rewrite store_offset_eq in Hstore5; eauto.
+    rewrite length_serialise_num_i32 store_offset_eq in Hstore5. unfold load_i32.
+    rewrite (store_load Hstore5) bytes_takefill_id; auto.
   - (* Functions in the store are preserved*)
     rewrite Hsfs1 Hsfs2 Hsfs3 Hsfs_4 Hsfs_5; eapply update_global_preserves_funcs; eassumption.
   - (* Length of memory is preserved *)
@@ -1425,9 +1425,9 @@ Proof.
   dostep_nary' 0.
   eapply r_block with (t1s:=[::]) (t2s:=[::])(vs:=[::]); eauto.
   simpl.
-  apply reduce_trans_label0.
+  apply reduce_trans_label_arity.
   rewrite to_e_list_cat.
-  eapply rt_trans. eapply app_trans. apply HredBody.
+  eapply rt_trans. eapply reduce_trans_app. apply HredBody.
   dostep_nary' 0. eapply r_global_get; eauto.
   dostep_nary' 2. constructor. apply rs_binop_success; first done.
     cbn; unfold Int32.iadd, Int32.add; cbn.
@@ -1755,7 +1755,7 @@ Proof with eassumption.
         rewrite int64_modulus_eq_pow64. cbn in Hli1. lia.
         rewrite int64_modulus_eq_pow64. cbn in Hli1. lia.
       dostep_nary' 0. eapply r_block with (t1s:=[::]) (t2s:=[:: ])(vs:=[::]); eauto.
-      eapply rt_trans. apply reduce_trans_label0.
+      eapply rt_trans. apply reduce_trans_label_arity.
       dostep_nary' 0. eapply r_global_get...
       dostep_nary' 2. apply r_simple. apply rs_binop_success; first done.
         cbn. unfold Int64.ior.
@@ -1887,7 +1887,7 @@ Proof with eassumption.
   intros Hl [Hlocx [Hloadx Hdesx]] [Hlocy [Hloady Hdesy]] Hmem1' Hgmp1 Hsr2 Hstore1 Happ Hmaskt Hmaskf Hupd1.
   simpl.
   dostep_nary 0. apply r_global_get...
-  eapply rt_trans. apply app_trans_const=>//.
+  eapply rt_trans. apply reduce_trans_const_app=>//.
   dostep_nary 0. apply r_local_get...
   dostep_nary 1. eapply r_load_success...
   rewrite Hdesx.
@@ -1937,8 +1937,7 @@ Proof.
     assert (forall w, exists mem, store m (Wasm_int.N_of_uint i32m (N_to_i32 gmp_v)) 0%N
                                           (serialise_num (VAL_int64 w)) 8 = Some mem)
         as Htest. {
-      intros. apply notNone_Some, enough_space_to_store. cbn.
-      rewrite length_serialise_num_i64. cbn.
+      intros. apply store_success. cbn.
       rewrite Wasm_int.Int32.Z_mod_modulus_id; lia. }
 
     rename H into Hrepr_arg1, H0 into Hrepr_primop.
@@ -2041,9 +2040,9 @@ Proof.
       assert (Hinv' : INV fenv s' f). {
         subst.
         assert (mem_length m = mem_length m'). {
-          apply store_length in Hm'. congruence. }
+          have [_ Hlength] := store_preserve_type_length Hm'. congruence. }
         assert (m.(meminst_type).(lim_max) = m'.(meminst_type).(lim_max)). {
-          apply store_lim_max in Hm'. congruence. }
+          have [Htype _] := store_preserve_type_length Hm'. congruence. }
         eapply update_mem_preserves_INV; auto. apply Hinv. eassumption. erewrite <- H. lia.
         congruence. exists (mem_size m); split; auto. unfold mem_size. congruence. }
       have I := Hinv'. destruct I as [_ [_ [_ [Hgmp_w' [_ [Hglob_mut [Hlinmem' [Hgmp' [_ [_ [_ [_ [_ [Hgmp_mult_two _]]]]]]]]]]]]]].
@@ -2057,7 +2056,7 @@ Proof.
       assert (m' = m'') by congruence. subst m''.
       assert (HgmpBound': (gmp_v + 8 + 8 < mem_length m')%N). {
         assert (mem_length m = mem_length m') by
-          now apply store_length in Hm'.
+          exact (proj2 (store_preserve_type_length Hm')).
         replace (mem_length m') with (mem_length m).
         now unfold page_size in *. }
       remember {| f_locs := set_nth (VAL_num (N_to_value gmp_v)) (f_locs f) (N.to_nat x0') (VAL_num (N_to_value gmp_v))
@@ -2081,7 +2080,7 @@ Proof.
 
       assert (HenoughM'': (gmp_v + 52 < mem_length m')%N). {
         assert (mem_length m = mem_length m') by
-          now apply store_length in Hm'.
+          exact (proj2 (store_preserve_type_length Hm')).
         replace (mem_length m') with (mem_length m). lia. }
 
       assert (Hinv_final : INV fenv s_final fr). {
@@ -2143,11 +2142,10 @@ Proof.
         now subst fr.
         assert ((wasm_deserialise (serialise_num (VAL_int64 (Z_to_i64 (to_Z n)))) T_i64) = (VAL_int64 (Z_to_i64 (to_Z n)))) by now apply deserialise_serialise.
         rewrite -H0.
-        apply (store_load_i64 m m' gmp_v (serialise_num (VAL_int64 (Z_to_i64 (to_Z n))))); auto.
-        assert (Wasm_int.N_of_uint i32m (N_to_i32 gmp_v) = gmp_v). {
+        assert (HgmpEq: Wasm_int.N_of_uint i32m (N_to_i32 gmp_v) = gmp_v). {
           cbn. rewrite Wasm_int.Int32.Z_mod_modulus_id; lia. }
-        rewrite -H1.
-        apply Hm'. }
+        rewrite HgmpEq in Hm'. unfold load_i64.
+        rewrite (store_load Hm') bytes_takefill_id; auto. }
       assert (HvalsPreserved : forall (wal : wasm_value) (v : val),
                  repr_val_LambdaANF_Wasm cenv fenv penv v s (f_inst f) wal -> repr_val_LambdaANF_Wasm cenv fenv penv v sr' (f_inst fr) wal). {
         intros.
@@ -2173,18 +2171,22 @@ Proof.
           assert (Hex: exists v, load_i32 m a = Some v). {
             apply enough_space_to_load. subst.
             simpl_modulus_in HenoughM'.
-            apply store_length in Hm'. lia. }
+            have [_ Hlength] := store_preserve_type_length Hm'. lia. }
           destruct Hex as [v' Hv'].
           rewrite Hv'.
           symmetry.
-          apply (load_store_load_i32' m m' a (Wasm_int.N_of_uint i32m (N_to_i32 gmp_v)) v' (serialise_num (VAL_int64 (Z_to_i64 (to_Z n))))); auto.
+          unfold load_i32 in *.
+          erewrite (store_load_disjoint Hm'); first exact Hv'.
+          left.
           cbn. rewrite Wasm_int.Int32.Z_mod_modulus_id; lia. }
         { intros a Ha.
           assert (Hex: exists v, load_i64 m a = Some v). {
             apply enough_space_to_load_i64. lia. }
           destruct Hex as [v' Hv'].
           rewrite Hv'. symmetry.
-          apply (load_store_load_i64' m m' a (Wasm_int.N_of_uint i32m (N_to_i32 gmp_v)) v' (serialise_num (VAL_int64 (Z_to_i64 (to_Z n))))); auto.
+          unfold load_i64 in *.
+          erewrite (store_load_disjoint Hm'); first exact Hv'.
+          left.
           cbn. rewrite Wasm_int.Int32.Z_mod_modulus_id; lia.
         }
         now subst fr. }
@@ -2252,7 +2254,7 @@ Proof.
       eassumption.
       eapply rt_trans
         with (y:=(state, sr', f, [$V VAL_num (VAL_int32 (N_to_i32 gmp_v))] ++ [AI_basic (BI_local_set x0')])).
-      eapply app_trans_const; auto.
+      eapply reduce_trans_const_app; auto.
       dostep_nary 0. apply r_global_get; eassumption.
       dostep_nary 2. constructor; apply rs_binop_success; reflexivity.
       cbn; unfold Wasm_int.Int32.iadd, Wasm_int.Int32.add; cbn.
@@ -2281,7 +2283,7 @@ Proof.
         apply update_global_get_same in Hglob_sr'.
         rewrite Hglob_sr' in H1.
         inv H1. now simpl_eq. } subst gmp.
-      apply store_length in Hm'. lia.
+      have [_ Hlength] := store_preserve_type_length Hm'. lia.
 
       exists (Val_ptr gmp_v).
       split; auto. }
@@ -2298,7 +2300,7 @@ Proof.
       inversion Hrepr_primop.
       unfold head0_instrs.
       dostep_nary 0. eapply r_global_get; eassumption.
-      eapply rt_trans. eapply app_trans_const with (es':=[$VN (VAL_int64 (Int64.repr (to_Z (head0 xp))))] ++ ?[es_after]); eauto.
+      eapply rt_trans. eapply reduce_trans_const_app with (es':=[$VN (VAL_int64 (Int64.repr (to_Z (head0 xp))))] ++ ?[es_after]); eauto.
       dostep_nary 0. eapply r_local_get; eassumption.
       dostep_nary 1. eapply r_load_success; eauto. rewrite <- Haddrx. simpl; eauto.
       replace (wasm_deserialise b0 T_i64) with (VAL_int64 (Int64.repr (to_Z xp))) by now inversion Hloadx.
@@ -2330,7 +2332,7 @@ Proof.
       inversion Hrepr_primop.
       unfold tail0_instrs.
       dostep_nary 0. eapply r_global_get; eassumption.
-      eapply rt_trans. eapply app_trans_const with (es':=[$VN (VAL_int64 (Int64.repr (to_Z (tail0 xp))))] ++ ?[es_after]); eauto.
+      eapply rt_trans. eapply reduce_trans_const_app with (es':=[$VN (VAL_int64 (Int64.repr (to_Z (tail0 xp))))] ++ ?[es_after]); eauto.
       dostep_nary 0. eapply r_local_get; eassumption.
       dostep_nary 1. eapply r_load_success; eauto. rewrite <- Haddrx. simpl; eauto.
       replace (wasm_deserialise b0 T_i64) with (VAL_int64 (Int64.repr (to_Z xp))) by now inversion Hloadx.
@@ -2369,8 +2371,7 @@ Proof.
                            (serialise_num (VAL_int64 w))
                            8 = Some mem) as Htest. {
       intros.
-      apply notNone_Some, enough_space_to_store. cbn.
-      rewrite length_serialise_num_i64. cbn.
+      apply store_success. cbn.
       rewrite Wasm_int.Int32.Z_mod_modulus_id; lia. }
 
     (* TODO cleanup *)
@@ -2419,9 +2420,9 @@ Proof.
       assert (Hinv' : INV fenv s' f). {
         subst.
         assert (mem_length m = mem_length m'). {
-          apply store_length in Hm'. congruence. }
+          have [_ Hlength] := store_preserve_type_length Hm'. congruence. }
         assert (m.(meminst_type).(lim_max) = m'.(meminst_type).(lim_max)). {
-          apply store_lim_max in Hm'. congruence. }
+          have [Htype _] := store_preserve_type_length Hm'. congruence. }
         eapply update_mem_preserves_INV; auto. apply Hinv. eassumption. erewrite <- H2. lia.
         congruence. exists (mem_size m); split; auto. unfold mem_size. congruence. }
       have I := Hinv'. destruct I as [_ [_ [_ [Hgmp_w' [_ [Hglob_mut [Hlinmem' [Hgmp' [_ [_ [_ [_ [_ [Hgmp_mult_two]]]]]]]]]]]]]].
@@ -2435,7 +2436,7 @@ Proof.
       assert (m' = m'') by congruence. subst m''.
       assert (HgmpBound': (gmp_v + 8 + 8 < mem_length m')%N). {
         assert (mem_length m = mem_length m') by
-          now apply store_length in Hm'.
+          exact (proj2 (store_preserve_type_length Hm')).
         replace (mem_length m') with (mem_length m).
         now unfold page_size in *. }
       remember {| f_locs := set_nth (VAL_num (N_to_value gmp_v)) (f_locs f) (N.to_nat x0') (VAL_num (N_to_value gmp_v))
@@ -2459,7 +2460,7 @@ Proof.
 
       assert (HenoughM'': (gmp_v + 52 < mem_length m')%N). {
         assert (mem_length m = mem_length m') by
-          now apply store_length in Hm'.
+          exact (proj2 (store_preserve_type_length Hm')).
         replace (mem_length m') with (mem_length m). lia. }
 
       assert (Hinv_final : INV fenv s_final fr). {
@@ -2521,11 +2522,10 @@ Proof.
         now subst fr.
         assert ((wasm_deserialise (serialise_num (VAL_int64 (Z_to_i64 (to_Z n)))) T_i64) = (VAL_int64 (Z_to_i64 (to_Z n)))) by now apply deserialise_serialise.
         rewrite -H4.
-        apply (store_load_i64 m m' gmp_v (serialise_num (VAL_int64 (Z_to_i64 (to_Z n))))); auto.
-        assert (Wasm_int.N_of_uint i32m (N_to_i32 gmp_v) = gmp_v). {
+        assert (HgmpEq: Wasm_int.N_of_uint i32m (N_to_i32 gmp_v) = gmp_v). {
           cbn. rewrite Wasm_int.Int32.Z_mod_modulus_id; lia. }
-        rewrite -H5.
-        apply Hm'. }
+        rewrite HgmpEq in Hm'. unfold load_i64.
+        rewrite (store_load Hm') bytes_takefill_id; auto. }
       assert (HvalsPreserved : forall (wal : wasm_value) (v : val),
                  repr_val_LambdaANF_Wasm cenv fenv penv v s (f_inst f) wal -> repr_val_LambdaANF_Wasm cenv fenv penv v sr' (f_inst fr) wal). {
         intros.
@@ -2551,18 +2551,22 @@ Proof.
           assert (Hex: exists v, load_i32 m a = Some v). {
             apply enough_space_to_load. subst.
             simpl_modulus_in HenoughM'.
-            apply store_length in Hm'. lia. }
+            have [_ Hlength] := store_preserve_type_length Hm'. lia. }
           destruct Hex as [v' Hv'].
           rewrite Hv'.
           symmetry.
-          apply (load_store_load_i32' m m' a (Wasm_int.N_of_uint i32m (N_to_i32 gmp_v)) v' (serialise_num (VAL_int64 (Z_to_i64 (to_Z n))))); auto.
+          unfold load_i32 in *.
+          erewrite (store_load_disjoint Hm'); first exact Hv'.
+          left.
           cbn. rewrite Wasm_int.Int32.Z_mod_modulus_id; lia. }
         { intros a Ha.
           assert (Hex: exists v, load_i64 m a = Some v). {
             apply enough_space_to_load_i64. lia. }
           destruct Hex as [v' Hv'].
           rewrite Hv'. symmetry.
-          apply (load_store_load_i64' m m' a (Wasm_int.N_of_uint i32m (N_to_i32 gmp_v)) v' (serialise_num (VAL_int64 (Z_to_i64 (to_Z n))))); auto.
+          unfold load_i64 in *.
+          erewrite (store_load_disjoint Hm'); first exact Hv'.
+          left.
           cbn. rewrite Wasm_int.Int32.Z_mod_modulus_id; lia.
         }
         now subst fr. }
@@ -2630,7 +2634,7 @@ Proof.
       dostep_nary 0. eapply r_global_get.
       eassumption.
       eapply rt_trans with (y:=(state, sr', f, ?[e1] ++ ?[e2])).
-      eapply app_trans_const; auto.
+      eapply reduce_trans_const_app; auto.
       dostep_nary 0. apply r_global_get; eassumption.
       dostep_nary 2. constructor; apply rs_binop_success; reflexivity.
       cbn; unfold Wasm_int.Int32.iadd, Wasm_int.Int32.add; cbn.
@@ -2659,7 +2663,7 @@ Proof.
         apply update_global_get_same in Hglob_sr'.
         rewrite Hglob_sr' in H5.
         inv H5. now simpl_eq. } subst gmp.
-      apply store_length in Hm'. lia.
+      have [_ Hlength] := store_preserve_type_length Hm'. lia.
 
       exists (Val_ptr gmp_v).
       split; auto. }
@@ -2950,7 +2954,7 @@ Proof.
       eapply rt_trans.
       apply HloadStep1.
       eapply rt_trans.
-      apply app_trans_const; auto.
+      apply reduce_trans_const_app; auto.
       now apply rt_refl.
     }
     destruct Hpfs' as
@@ -3019,7 +3023,7 @@ Proof.
       split; auto.
       dostep_nary 0. eapply r_global_get; eassumption.
       eapply rt_trans.
-      apply app_trans_const; auto.
+      apply reduce_trans_const_app; auto.
       destruct (Z.eq_dec (to_Z n2) (to_Z 0)).
       { (* n2 = 0 *)
         dostep_nary_eliml 1 1. constructor; apply rs_testop_i64.
@@ -3056,7 +3060,7 @@ Proof.
       split; auto.
       dostep_nary 0. eapply r_global_get; eassumption.
       eapply rt_trans.
-      apply app_trans_const; auto.
+      apply reduce_trans_const_app; auto.
       destruct (Z.eq_dec (to_Z n2) (to_Z 0)).
       { (* n2 = 0 *)
         dostep_nary_eliml 1 1. constructor; apply rs_testop_i64.
@@ -3096,7 +3100,7 @@ Proof.
         split; auto.
         dostep_nary 0. eapply r_global_get; eassumption.
         eapply rt_trans.
-        apply app_trans_const; auto.
+        apply reduce_trans_const_app; auto.
         destruct (Z_lt_dec (to_Z n2) (to_Z 63)).
         { (* n2 < 63 *)
           dostep_nary_eliml 2 1. constructor. apply rs_relop=>//.
@@ -3135,7 +3139,7 @@ Proof.
         split; auto.
         dostep_nary 0. eapply r_global_get; eassumption.
         eapply rt_trans.
-        apply app_trans_const; auto.
+        apply reduce_trans_const_app; auto.
         destruct (Z_lt_dec (to_Z n2) (to_Z 63)).
         { (* n2 < 63 *)
           dostep_nary_eliml 2 1. constructor. apply rs_relop=>//.
@@ -3970,7 +3974,7 @@ Proof.
           replace (lo64 mod wB)%Z with lo63; auto.
           rewrite Hlo63 Hlo64. reflexivity.
           dostep_nary 1. eapply r_global_set'; eassumption.
-          simpl. rewrite map_cat. eapply rt_trans. apply app_trans. apply Hred.
+          simpl. rewrite map_cat. eapply rt_trans. apply reduce_trans_app. apply Hred.
           dostep_nary' 1. eapply r_local_set' with (f':=fr'); eauto.
           now apply rt_refl. }
         repeat (split; auto).
@@ -4129,13 +4133,13 @@ Proof.
             rewrite uint63_eq_int64_eq; auto. discriminate.
             rewrite Hfst0 in HupdGlob1.
             dostep_nary 0. eapply r_block with (t1s:=[::]) (t2s:=[::])(vs:=[::]); eauto.
-            eapply rt_trans. eapply app_trans.
-            apply reduce_trans_label0.
+            eapply rt_trans. eapply reduce_trans_app.
+            apply reduce_trans_label_arity.
             dostep_nary 1. eapply r_global_set'; eauto.
             dostep_nary' 1. rewrite Hsnd0 in HupdGlob2. eapply r_global_set'; eauto.
             apply rt_refl.
             dostep_nary 0. constructor. apply rs_label_const; auto.
-            simpl. rewrite map_cat. eapply rt_trans. apply app_trans. apply Hred.
+            simpl. rewrite map_cat. eapply rt_trans. apply reduce_trans_app. apply Hred.
             dostep_nary' 1. eapply r_local_set' with (f':=fr'); eauto.
             now apply rt_refl. }
           {
@@ -4143,9 +4147,9 @@ Proof.
             replace Int64.zero with (Int64.repr (to_Z 0)) by now cbn.
             rewrite uint63_neq_int64_neq. auto. auto.
             dostep_nary 0. eapply r_block with (t1s:=[::]) (t2s:=[::])(vs:=[::]); eauto.
-            eapply rt_trans. eapply app_trans.
+            eapply rt_trans. eapply reduce_trans_app.
             separate_instr.
-            apply reduce_trans_label0.
+            apply reduce_trans_label_arity.
             eapply rt_trans. apply HloadStep2.
             dostep_nary 1. constructor. apply rs_testop_i64.
             destruct (Z.eq_dec (to_Z n2) (to_Z 0)) as [Hn2eq0 | Hn2eq0].
@@ -4157,7 +4161,7 @@ Proof.
               rewrite Hfst0 in HupdGlob1.
               dostep_nary' 0. eapply r_block with (t1s:=[::]) (t2s:=[::])(vs:=[::]); eauto.
               separate_instr.
-              apply reduce_trans_label0.
+              apply reduce_trans_label_arity.
               dostep_nary' 1. eapply r_global_set'; eauto.
               separate_instr.
               dostep_nary' 0. eapply r_local_get; eauto.
@@ -4171,7 +4175,7 @@ Proof.
               replace Int64.zero with (Int64.repr (to_Z 0)) by now cbn.
               rewrite uint63_neq_int64_neq; auto.
               dostep_nary' 0. eapply r_block with (t1s:=[::]) (t2s:=[::])(vs:=[::]); eauto.
-              apply reduce_trans_label0.
+              apply reduce_trans_label_arity.
               dostep_nary' 0. eapply r_local_get; eassumption.
               dostep_nary' 1. eapply r_load_success; eauto. rewrite Hbsx.
               dostep_nary_eliml 0 1. eapply r_local_get; eassumption.
@@ -4190,12 +4194,12 @@ Proof.
               dostep_nary' 1. eapply r_global_set'; eassumption.
               apply rt_refl. }
             reduce_under_label.
-            apply reduce_trans_label0.
+            apply reduce_trans_label_arity.
             dostep_nary' 0. constructor. apply rs_label_const; auto. apply rt_refl.
             dostep_nary' 0. constructor. apply rs_label_const; auto.
             rewrite map_cat. simpl.
             eapply rt_trans with (y:=(state, sr', f, ?[es1] ++ ?[es2])).
-            apply app_trans. apply Hred.
+            apply reduce_trans_app. apply Hred.
             apply rt_step. eapply r_local_set'; eauto. } }
         repeat (split; auto).
         { (* minimum mem *)
@@ -4532,8 +4536,8 @@ Proof.
           dostep_nary 0. rewrite <-cat0s. eapply r_block with (t1s:=[::]) (t2s:=[T_num T_i32])(vs:=[::]); eauto.
           simpl. rewrite <-cat1s.
           eapply rt_trans with (y:=(state, sr', f, [AI_label 1 [] [:: $V (VAL_num (VAL_int32 (N_to_i32 (gmp_v + 16))))]] ++ [AI_basic (BI_local_set x0')])).
-          apply app_trans.
-          apply reduce_trans_label1.
+          apply reduce_trans_app.
+          apply reduce_trans_label_arity.
           separate_instr.
           dostep_nary 1. eapply r_global_set'; eauto.
           replace (to_e_list mkprod_instrs) with (map AI_basic mkprod_instrs) by (subst mkprod_instrs; reflexivity).
@@ -4671,8 +4675,8 @@ Proof.
           dostep_nary 0. rewrite <-cat0s. eapply r_block with (t1s:=[::]) (t2s:=[T_num T_i32])(vs:=[::]); eauto.
           simpl. rewrite <-cat1s.
           eapply rt_trans.
-          apply app_trans.
-          apply reduce_trans_label1.
+          apply reduce_trans_app.
+          apply reduce_trans_label_arity.
           separate_instr.
           dostep_nary 0. eapply r_local_get; eauto.
           dostep_nary 1. eapply r_load_success; eauto.
@@ -4689,7 +4693,7 @@ Proof.
           dostep_nary 1. eapply r_global_set'; eauto.
           dostep_nary 1. eapply r_global_set'; eauto.
           rewrite cat0s.
-          eapply rt_trans. apply app_trans.
+          eapply rt_trans. apply reduce_trans_app.
           apply HloopRed.
           rewrite cat0s.
           apply Hred1.
@@ -4702,8 +4706,7 @@ Proof.
                            (serialise_num (VAL_int64 w))
                            8 = Some mem) as Htest. {
       intros.
-      apply notNone_Some, enough_space_to_store. cbn.
-      rewrite length_serialise_num_i64. cbn.
+      apply store_success. cbn.
       rewrite Wasm_int.Int32.Z_mod_modulus_id; lia. }
 
     (* TODO cleanup *)
@@ -4752,9 +4755,9 @@ Proof.
       assert (Hinv' : INV fenv s' f). {
         subst.
         assert (mem_length m = mem_length m'). {
-          apply store_length in Hm'. congruence. }
+          have [_ Hlength] := store_preserve_type_length Hm'. congruence. }
         assert (m.(meminst_type).(lim_max) = m'.(meminst_type).(lim_max)). {
-          apply store_lim_max in Hm'. congruence. }
+          have [Htype _] := store_preserve_type_length Hm'. congruence. }
         eapply update_mem_preserves_INV; auto. apply Hinv. eassumption. erewrite <- H. lia.
         congruence. exists (mem_size m); split; auto. unfold mem_size. congruence. }
       have I := Hinv'. destruct I as [_ [_ [_ [Hgmp_w' [_ [Hglob_mut [Hlinmem' [Hgmp' [_ [_ [_ [_ [_ [Hgmp_mult_two _]]]]]]]]]]]]]].
@@ -4768,7 +4771,7 @@ Proof.
       assert (m' = m'') by congruence. subst m''.
       assert (HgmpBound': (gmp_v + 8 + 8 < mem_length m')%N). {
         assert (mem_length m = mem_length m') by
-          now apply store_length in Hm'.
+          exact (proj2 (store_preserve_type_length Hm')).
         replace (mem_length m') with (mem_length m).
         now unfold page_size in *. }
       remember {| f_locs := set_nth (VAL_num (N_to_value gmp_v)) (f_locs f) (N.to_nat x0') (VAL_num (N_to_value gmp_v))
@@ -4791,7 +4794,7 @@ Proof.
 
       assert (HenoughM'': (gmp_v + 52 < mem_length m')%N). {
         assert (mem_length m = mem_length m') by
-          now apply store_length in Hm'.
+          exact (proj2 (store_preserve_type_length Hm')).
         replace (mem_length m') with (mem_length m). lia. }
 
       assert (Hinv_final : INV fenv s_final fr). {
@@ -4853,11 +4856,10 @@ Proof.
         now subst fr.
         assert ((wasm_deserialise (serialise_num (VAL_int64 (Z_to_i64 (to_Z n)))) T_i64) = (VAL_int64 (Z_to_i64 (to_Z n)))) by now apply deserialise_serialise.
         rewrite -H0.
-        apply (store_load_i64 m m' gmp_v (serialise_num (VAL_int64 (Z_to_i64 (to_Z n))))); auto.
-        assert (Wasm_int.N_of_uint i32m (N_to_i32 gmp_v) = gmp_v). {
+        assert (HgmpEq: Wasm_int.N_of_uint i32m (N_to_i32 gmp_v) = gmp_v). {
           cbn. rewrite Wasm_int.Int32.Z_mod_modulus_id; lia. }
-        rewrite -H1.
-        apply Hm'. }
+        rewrite HgmpEq in Hm'. unfold load_i64.
+        rewrite (store_load Hm') bytes_takefill_id; auto. }
       assert (HvalsPreserved : forall (wal : wasm_value) (v : val),
                  repr_val_LambdaANF_Wasm cenv fenv penv v s (f_inst f) wal -> repr_val_LambdaANF_Wasm  cenv fenv penv v sr' (f_inst fr) wal). {
         intros.
@@ -4883,18 +4885,22 @@ Proof.
           assert (Hex: exists v, load_i32 m a = Some v). {
             apply enough_space_to_load. subst.
             simpl_modulus_in HenoughM'.
-            apply store_length in Hm'. lia. }
+            have [_ Hlength] := store_preserve_type_length Hm'. lia. }
           destruct Hex as [v' Hv'].
           rewrite Hv'.
           symmetry.
-          apply (load_store_load_i32' m m' a (Wasm_int.N_of_uint i32m (N_to_i32 gmp_v)) v' (serialise_num (VAL_int64 (Z_to_i64 (to_Z n))))); auto.
+          unfold load_i32 in *.
+          erewrite (store_load_disjoint Hm'); first exact Hv'.
+          left.
           cbn. rewrite Wasm_int.Int32.Z_mod_modulus_id; lia. }
         { intros a Ha.
           assert (Hex: exists v, load_i64 m a = Some v). {
             apply enough_space_to_load_i64. lia. }
           destruct Hex as [v' Hv'].
           rewrite Hv'. symmetry.
-          apply (load_store_load_i64' m m' a (Wasm_int.N_of_uint i32m (N_to_i32 gmp_v)) v' (serialise_num (VAL_int64 (Z_to_i64 (to_Z n))))); auto.
+          unfold load_i64 in *.
+          erewrite (store_load_disjoint Hm'); first exact Hv'.
+          left.
           cbn. rewrite Wasm_int.Int32.Z_mod_modulus_id; lia.
         }
         now subst fr. }
@@ -4962,7 +4968,7 @@ Proof.
       eassumption.
       eapply rt_trans
         with (y:=(state, sr', f, [$V VAL_num (VAL_int32 (N_to_i32 gmp_v))] ++ [AI_basic (BI_local_set x0')])).
-      eapply app_trans_const; auto.
+      eapply reduce_trans_const_app; auto.
       dostep_nary 0. apply r_global_get; eassumption.
       dostep_nary 2. constructor; apply rs_binop_success; first done; reflexivity.
       cbn; unfold Wasm_int.Int32.iadd, Wasm_int.Int32.add; cbn.
@@ -4991,7 +4997,7 @@ Proof.
         apply update_global_get_same in Hglob_sr'.
         rewrite Hglob_sr' in H1.
         inv H1. now simpl_eq. } subst gmp.
-      apply store_length in Hm'. lia.
+      have [_ Hlength] := store_preserve_type_length Hm'. lia.
 
       exists (Val_ptr gmp_v).
       split; auto. }
@@ -5006,7 +5012,7 @@ Proof.
       unfold addmuldiv_instrs.
       separate_instr.
       dostep_nary 0. eapply r_global_get; eauto.
-      eapply rt_trans. eapply app_trans_const with (hs':=state) (s':=s) (f':=f) (es':=[$VN (VAL_int64 (Int64.repr (to_Z (addmuldiv n1 n2 n3))))] ++ ?[es_after]); eauto.
+      eapply rt_trans. eapply reduce_trans_const_app with (hs':=state) (s':=s) (f':=f) (es':=[$VN (VAL_int64 (Int64.repr (to_Z (addmuldiv n1 n2 n3))))] ++ ?[es_after]); eauto.
       dostep_nary 0. eapply r_local_get; eauto.
       dostep_nary 1. eapply r_load_success; eauto. rewrite <-Haddr1. simpl. apply Hload1'.
       replace (wasm_deserialise b0 T_i64) with (VAL_int64 (Int64.repr (to_Z n1))) by now inversion Hload1.
@@ -5036,8 +5042,8 @@ Proof.
         auto.
         dostep_nary 0. eapply r_block with (t1s:=[::]) (t2s:=[T_num T_i64])(vs:=[::]); eauto.
         eapply rt_trans with (y:=(state, s, f, [AI_label 1 [] [:: $VN VAL_int64 (Int64.repr (to_Z (addmuldiv n1 n2 n3)))]] ++ ?[es_after''])).
-        apply app_trans.
-        apply reduce_trans_label1.
+        apply reduce_trans_app.
+        apply reduce_trans_label_arity.
         dostep_nary 0. eapply r_local_get; eassumption.
         dostep_nary 1. eapply r_load_success; eauto.
           rewrite <-Haddr2. simpl. apply Hload2'.
