@@ -46,9 +46,7 @@ In the WasmCert worktree:
 dune build theories/list_extra.vo theories/opsem_properties.vo \
   theories/memory_operations_properties.vo \
   theories/store_operations_properties.vo \
-  theories/instantiation_properties.vo theories/instantiation_func.vo \
-  tests/helper_lemmas/mapi_tests.vo tests/helper_lemmas/opsem_tests.vo \
-  tests/helper_lemmas/memory_tests.vo tests/helper_lemmas/store_tests.vo
+  theories/instantiation_properties.vo theories/instantiation_func.vo
 ```
 
 To build CertiRocq against that worktree, add
@@ -56,7 +54,7 @@ To build CertiRocq against that worktree, add
 The backend must be rebuilt against that dependency; old Wasm-dependent `.vo`
 files cannot be reused.
 
-The new upstream modules and regression examples also pass `coqchk`. Backend
+The new upstream modules also pass `coqchk`. Backend
 validation reuses the original checkout's compiled non-Wasm libraries, while
 rebuilding the Wasm backend in this worktree. The utility, translation
 correctness, primitive correctness, typing, compiler-wrapper, instantiation,
