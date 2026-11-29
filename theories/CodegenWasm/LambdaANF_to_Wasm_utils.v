@@ -13,7 +13,7 @@ From CertiRocq Require Import
 From Wasm Require Import
   datatypes operations host instantiation_spec type_preservation
   instantiation_properties opsem properties list_extra
-  opsem_properties memory_operations_properties store_operations_properties.
+  opsem_properties memory_operations_properties.
 
 From Stdlib Require Import
   Sets.Ensembles
@@ -1340,15 +1340,20 @@ Lemma smem_grow_funcs : forall sr fr bytes sr' size,
   smem_grow sr (f_inst fr) bytes = Some (sr', size) ->
   s_funcs sr = s_funcs sr'.
 Proof.
-  intros. symmetry. exact (proj1 (smem_grow_preserves_components H)).
+  intros. unfold smem_grow in H.
+  destruct (lookup_N (inst_mems (f_inst fr)) 0)=>//.
+  destruct (lookup_N (s_mems sr) m)=>//.
+  destruct (mem_grow m0 bytes)=>//. inv H. reflexivity.
 Qed.
 
 Lemma smem_grow_sglob_val : forall sr fr bytes sr' size var,
   smem_grow sr (f_inst fr) bytes = Some (sr', size) ->
   sglob_val sr (f_inst fr) var = sglob_val sr' (f_inst fr) var.
 Proof.
-  intros. have [_ [_ [Hglobals _]]] := smem_grow_preserves_components H.
-  unfold sglob_val, sglob, sglob_ind. now rewrite Hglobals.
+  intros. unfold smem_grow in H.
+  destruct (lookup_N (inst_mems (f_inst fr)) 0)=>//.
+  destruct (lookup_N (s_mems sr) m)=>//.
+  destruct (mem_grow m0 bytes)=>//. inv H. reflexivity.
 Qed.
 
 Lemma mem_grow_load : forall a m m' maxlim,
@@ -1484,7 +1489,11 @@ Lemma update_global_get_same : forall sr sr' i val fr,
   supdate_glob sr (f_inst fr) i val = Some sr' ->
   sglob_val sr' (f_inst fr) i = Some val.
 Proof.
-  intros. eapply supdate_glob_get_same; eauto.
+  unfold supdate_glob, supdate_glob_s, sglob_val, sglob, sglob_ind. cbn. intros.
+  destruct (lookup_N (inst_globals (f_inst fr)) i) eqn:H1. 2: inv H. cbn in H.
+  destruct (lookup_N (s_globals sr) g) eqn:H2. 2: inv H. inv H. cbn.
+  unfold lookup_N.
+  erewrite set_nth_nth_error_same; auto. eassumption.
 Qed.
 
 Lemma update_global_get_other : forall i j sr sr' fr num val,
@@ -1494,25 +1503,42 @@ Lemma update_global_get_other : forall i j sr sr' fr num val,
   supdate_glob sr (f_inst fr) j (VAL_num num) = Some sr' ->
   sglob_val sr' (f_inst fr) i = Some (VAL_num val).
 Proof.
-  intros i j sr sr' fr num val Hnodup Hneq Hr Hw.
-  rewrite (supdate_glob_get_other_nodup (i := j) (j := i)
-    Hnodup ltac:(congruence) Hw).
-  exact Hr.
+  intros ? ? ? ? ? ? ? Hnodup Hneq Hr Hw.
+  unfold supdate_glob, sglob_ind, supdate_glob_s in *.
+  destruct (lookup_N (inst_globals (f_inst fr)) j) eqn:Heqn. 2: inv Hw. cbn in Hw.
+  destruct (lookup_N (s_globals sr) g) eqn:Heqn'. 2: inv Hw. inv Hw.
+  unfold sglob_val, sglob, sglob_ind in *.
+  destruct (lookup_N (inst_globals (f_inst fr)) i) eqn:Heqn''.  2: inv Hr.
+  cbn. cbn in Hr.
+  assert (g <> g1). {
+    intro. subst. rewrite <- Heqn'' in Heqn.
+    apply Hneq. unfold lookup_N in Heqn, Heqn''.
+    eapply NoDup_nth_error in Heqn; eauto. lia.
+    apply nth_error_Some. congruence. }
+  unfold lookup_N in *.
+  erewrite set_nth_nth_error_other; auto; try lia.
+  assert (Hl: N.to_nat g < length (s_globals sr)). { apply nth_error_Some. intro. congruence. }
+  lia.
 Qed.
 
 Lemma update_global_preserves_memory : forall sr sr' fr v j,
   supdate_glob sr (f_inst fr) j v = Some sr' ->
   smem sr (f_inst fr) = smem sr' (f_inst fr).
 Proof.
-  intros. have [_ [_ [Hmems _]]] := supdate_glob_preserves_components H.
-  unfold smem. now rewrite Hmems.
+  intros.
+  unfold supdate_glob, supdate_glob_s, sglob_ind in H. cbn in H.
+  destruct (lookup_N (inst_globals (f_inst fr)) j). 2: inv H. cbn in H.
+  destruct (lookup_N (s_globals sr) g). inv H. reflexivity. inv H.
 Qed.
 
 Lemma update_global_preserves_funcs : forall sr sr' fr v j,
   supdate_glob sr (f_inst fr) j v = Some sr' ->
   sr.(s_funcs) = sr'.(s_funcs).
 Proof.
-  intros. symmetry. exact (proj1 (supdate_glob_preserves_components H)).
+  intros.
+  unfold supdate_glob, supdate_glob_s, sglob_ind in H. cbn in H.
+  destruct (lookup_N (inst_globals (f_inst fr)) j). 2: inv H. cbn in H.
+  destruct (lookup_N (s_globals sr) g). inv H. reflexivity. inv H.
 Qed.
 
 Lemma update_memory_preserves_globals (sr : store_record) (fr : frame) : forall g gv sr' m,
@@ -1520,7 +1546,9 @@ Lemma update_memory_preserves_globals (sr : store_record) (fr : frame) : forall 
   sr' = upd_s_mem sr (set_nth m sr.(s_mems) 0 m) ->
   sglob_val sr' (f_inst fr) g = Some gv.
 Proof.
-  intros; subst sr'. now rewrite upd_s_mem_preserves_globals.
+  intros; subst sr'.
+  unfold upd_s_mem, sglob_val, sglob, sglob_ind in H |- *; cbn.
+  now destruct (lookup_N (inst_globals (f_inst fr))) eqn:Hinstglob.
 Qed.
 
 Lemma store_offset_eq : forall m addr off w,
