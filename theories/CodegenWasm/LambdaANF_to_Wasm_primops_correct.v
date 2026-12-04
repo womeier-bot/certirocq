@@ -11,6 +11,7 @@ From CertiRocq Require Import LambdaANF.term LambdaANF.eval
   CodegenWasm.LambdaANF_to_Wasm_primints CodegenWasm.LambdaANF_to_Wasm_primints_correct
   CodegenWasm.LambdaANF_to_Wasm_primfloats_correct CodegenWasm.LambdaANF_to_Wasm_primstrings_correct
   CodegenWasm.LambdaANF_to_Wasm_float_expr CodegenWasm.LambdaANF_to_Wasm_float_add.
+From CertiRocq Require Import CodegenWasm.LambdaANF_to_Wasm_float_fields.
 From MetaRocq Require Import Common.Kernames.
 Import ssreflect seq ListNotations.
 
@@ -696,5 +697,178 @@ Proof.
   split; last (intros; apply subval_or_eq_fun_not_prim; discriminate).
   eapply (boxed_uint63_result hs s f m hp (string_get_code x i)); try eassumption.
   have Space := M m hp Hm Hg ltac:(lia). eapply string_get_expr; try eassumption; lia.
+Qed.
+Lemma raw_float_load hs s f m hp x a :
+  smem s (f_inst f) = Some m ->
+  sglob_val s (f_inst f) glob_mem_ptr = Some (VAL_num (VAL_int32 (N_to_i32 hp))) ->
+  (Z.of_N hp < Wasm_int.Int32.modulus)%Z -> local_arg s f (FV a) x ->
+  exists w, represents_primfloat a w /\
+    reduce_trans (hs,s,f,map AI_basic (load_local_i64 x)) (hs,s,f,[AI_basic (BI_const_num (VAL_int64 w))]).
+Proof.
+  intros Hm Hg Hb Harg. destruct (float_local_inv _ _ _ _ _ _ Hm Hg Hb Harg)
+    as [ad [w [Hi [B [Hw R]]]]]. exists w. split; first exact R.
+  unfold load_i64 in Hw. destruct (load m ad 0%N 8) as [bs|] eqn:E; try discriminate.
+  eapply rt_trans with (y:=(hs,s,f,[AI_basic (BI_const_num (VAL_int32 (N_to_i32 ad)));
+    AI_basic (BI_load T_i64 None {|memarg_offset:=0%N; memarg_align:=2%N|})])).
+  - apply rt_step. apply r_elimr with (es := [AI_basic (BI_local_get x)])
+        (es' := [AI_basic (BI_const_num (VAL_int32 (N_to_i32 ad)))])
+        (les := [AI_basic (BI_load T_i64 None {|memarg_offset:=0%N; memarg_align:=2%N|})]).
+    apply r_local_get with (v:=VAL_num (VAL_int32 (N_to_i32 ad))). exact Hi.
+  - assert (V : wasm_deserialise bs T_i64 = VAL_int64 w) by congruence.
+    rewrite -V. apply rt_step. eapply r_load_success; first exact Hm.
+    cbn. rewrite Wasm_int.Int32.Z_mod_modulus_id; last lia. now rewrite N2Z.id.
+Qed.
+Local Notation run hs s f code v :=
+  (reduce_trans (hs,s,f,map AI_basic code) (hs,s,f,[AI_basic (BI_const_num v)])).
+Local Notation word z := (VAL_int64 (Wasm_int.Int64.repr z)).
+Lemma float_fields_run hs s f x w :
+  run hs s f (load_local_i64 x) (VAL_int64 w) ->
+  run hs s f (f64_exponent_field x) (word (exponent64 w)) /\
+  run hs s f (f64_mantissa_field x) (word (fraction64 w)).
+Proof.
+  intro H. split.
+  - set (shift := load_local_i64 x ++ [BI_const_num (word 52)] ++ [BI_binop T_i64 (Binop_i (BOI_shr SX_U))]).
+    set (q := (Wasm_int.Int64.unsigned w / 2^52)%Z).
+    apply (eval_bin_code hs s f shift [BI_const_num (word f64_exp_mask)] T_i64 (Binop_i BOI_and)
+      (word q) (word f64_exp_mask)); try reflexivity; try apply rt_refl.
+    + apply (eval_bin_code hs s f (load_local_i64 x) [BI_const_num (word 52)] T_i64 (Binop_i (BOI_shr SX_U))
+        (VAL_int64 w) (word 52)); try reflexivity; try assumption; try apply rt_refl.
+      change (Some (word (Z.shiftr (Wasm_int.Int64.unsigned w) 52)) = Some (word q)).
+      unfold q. rewrite Z.shiftr_div_pow2; [reflexivity|lia].
+    + change (Some (word (Z.land (Wasm_int.Int64.unsigned (Wasm_int.Int64.repr q)) (Z.ones 11))) =
+        Some (word (exponent64 w))).
+      rewrite Wasm_int.Int64.unsigned_repr.
+      * rewrite Z.land_ones; [reflexivity|lia].
+      * unfold q. pose proof (Wasm_int.Int64.unsigned_range w). change Wasm_int.Int64.modulus with (2^64)%Z in *.
+        change Wasm_int.Int64.max_unsigned with 18446744073709551615%Z. lia.
+  - apply (eval_bin_code hs s f (load_local_i64 x) [BI_const_num (word f64_mant_mask)] T_i64 (Binop_i BOI_and)
+      (VAL_int64 w) (word f64_mant_mask)); try reflexivity; try assumption; try apply rt_refl.
+    change (Some (word (Z.land (Wasm_int.Int64.unsigned w) (Z.ones 52))) = Some (word (fraction64 w))).
+    rewrite Z.land_ones; [reflexivity|lia].
+Qed.
+Lemma word_eq_const hs s f code n k :
+  (0 <= n < 2^64)%Z -> (0 <= k < 2^64)%Z ->
+  run hs s f code (word n) ->
+  run hs s f (code ++ [BI_const_num (word k);BI_relop T_i64 (Relop_i ROI_eq)])
+    (VAL_int32 (wasm_bool (n =? k)%Z)).
+Proof.
+  intros Bn Bk Hr. rewrite map_cat. eapply rt_trans. apply app_trans. exact Hr.
+  assert (E : app_relop (Relop_i ROI_eq) (word n) (word k) = (n =? k)%Z).
+  { cbn. unfold Coqlib.proj_sumbool, Wasm_int.Int64.eq. cbn.
+    rewrite !Wasm_int.Int64.Z_mod_modulus_id; try (change Wasm_int.Int64.modulus with (2^64)%Z; lia).
+    destruct (Coqlib.zeq n k); [symmetry; apply Z.eqb_eq|symmetry; apply Z.eqb_neq]; assumption. }
+  rewrite -E. apply rt_step. constructor. apply rs_relop; reflexivity.
+Qed.
+
+Lemma float_normfr_reduces pfs :
+  prim_funs_env_wellformed cenv penv pfs ->
+  operation_reduces cenv fenv penv pfs (WFloat PrimFloatnormfr_mantissa).
+Proof.
+  intros [_ W]. apply fixed_size_op_reduces; first reflexivity.
+  intros hs s f m hp xs vs v code budget I Hm Hg Hb M A Hemit
+    [p [fn [name [str [b [arity [Hfn [Hprim [Hop Hv]]]]]]]]].
+  have S := W _ _ _ _ _ _ Hprim Hop Hfn Hv. clear W Hop Hfn Hv Hprim.
+  destruct xs as [|x [|y [|z tl]]]; try discriminate. injection Hemit as <-.
+  repeat match goal with H : List.Forall2 _ _ _ |- _ => inversion H; subst; clear H end.
+  cbn in S. repeat match type of S with context [match ?u with _ => _ end] =>
+      is_var u; destruct u; cbn in S; try contradiction end. subst v.
+  split; last (intros; apply subval_or_eq_fun_not_prim; discriminate).
+  match goal with L : local_arg _ _ (FV ?a) _ |- _ =>
+    destruct (raw_float_load hs s f m hp x a Hm Hg Hb L) as [w [Rep R]] end.
+  destruct (float_fields_run hs s f x w R) as [Re Rm].
+  set (test := f64_exponent_field x ++ [BI_const_num (word 1022); BI_relop T_i64 (Relop_i ROI_eq)]).
+  set (yes := f64_mantissa_field x ++ [BI_const_num (word f64_hidden_bit)] ++ [BI_binop T_i64 (Binop_i BOI_or)]).
+  set (body := test ++ [BI_if (BT_valtype (Some (T_num T_i64))) yes [BI_const_num (word 0)]]).
+  eapply (boxed_uint63_result hs s f m hp body); try eassumption.
+  rewrite (normfr_mantissa_fields _ _ Rep).
+  apply i64_if_expr with (c:=(exponent64 w =? 1022)%Z).
+  - apply word_eq_const; [|lia|exact Re]. unfold exponent64.
+    pose proof (Z.mod_pos_bound (Wasm_int.Int64.unsigned w / 2^52) 2048 ltac:(lia)). lia.
+  - destruct (exponent64 w =? 1022)%Z; last apply rt_refl.
+    apply (eval_bin_code hs s f (f64_mantissa_field x) [BI_const_num (word f64_hidden_bit)]
+      T_i64 (Binop_i BOI_or) (word (fraction64 w)) (word f64_hidden_bit)); try reflexivity; try apply rt_refl; try assumption.
+    set (a := fraction64 w). assert (Ba : (0 <= a < 2^52)%Z) by (unfold a,fraction64; apply Z.mod_pos_bound; lia).
+    change (Some (word (Z.lor (Wasm_int.Int64.unsigned (Wasm_int.Int64.repr a)) (2^52))) = Some (word (a+2^52))).
+    rewrite Wasm_int.Int64.unsigned_repr; last (change Wasm_int.Int64.max_unsigned with 18446744073709551615%Z; lia).
+    assert (Z.land a (2^52) = 0)%Z as N.
+    { apply Z.bits_inj. intro j. rewrite Z.land_spec Z.bits_0. destruct (Z.eq_dec j 52) as [->|Hne].
+      - replace a with (a mod 2^52)%Z at 1 by (apply Z.mod_small; lia).
+        rewrite Z.mod_pow2_bits_high; [reflexivity|lia].
+      - rewrite Z.pow2_bits_false; [apply Bool.andb_false_r|lia]. }
+    rewrite (Z.add_nocarry_lxor _ _ N) (Z.lxor_lor _ _ N). reflexivity.
+Qed.
+Lemma word_zero_test hs s f code n :
+  (0 <= n < 2^64)%Z -> run hs s f code (word n) ->
+  run hs s f (code ++ [BI_testop T_i64 TO_eqz]) (VAL_int32 (wasm_bool (n =? 0)%Z)).
+Proof.
+  intros B R. rewrite map_cat. eapply rt_trans. apply app_trans. exact R.
+  assert (E : app_testop_i i64m TO_eqz (Wasm_int.Int64.repr n) = (n =? 0)%Z).
+  { cbn. unfold Coqlib.proj_sumbool,Wasm_int.Int64.eq. cbn.
+    rewrite Wasm_int.Int64.Z_mod_modulus_id; last (change Wasm_int.Int64.modulus with (2^64)%Z; lia).
+    destruct n; reflexivity. }
+  rewrite -E. apply rt_step. constructor. apply rs_testop_i64.
+Qed.
+Lemma negative64_run hs s f x w :
+  run hs s f (load_local_i64 x) (VAL_int64 w) ->
+  run hs s f (f64_is_negative x) (VAL_int32 (wasm_bool (negative64 w))).
+Proof.
+  intro R. change (run hs s f (load_local_i64 x ++ [BI_const_num (word 0); BI_relop T_i64 (Relop_i (ROI_lt SX_S))])
+    (VAL_int32 (wasm_bool (negative64 w)))). rewrite map_cat. eapply rt_trans. apply app_trans. exact R.
+  assert (E : app_relop (Relop_i (ROI_lt SX_S)) (VAL_int64 w) (word 0) = negative64 w).
+  { change ((match Coqlib.zlt (Wasm_int.Int64.signed w) 0 with left _ => true | right _ => false end) = negative64 w).
+    unfold negative64,Wasm_int.Int64.signed. change Wasm_int.Int64.half_modulus with (2^63)%Z.
+    change Wasm_int.Int64.modulus with (2^64)%Z.
+    pose proof (Wasm_int.Int64.unsigned_range w) as B. change Wasm_int.Int64.modulus with (2^64)%Z in B.
+    destruct (Coqlib.zlt _ _); destruct (Coqlib.zlt _ _); destruct (Z.leb_spec (2^63) (Wasm_int.Int64.unsigned w)); trivial; lia. }
+  rewrite -E. apply rt_step. constructor. apply rs_relop; reflexivity.
+Qed.
+Definition class_ord cl :=
+  match cl with
+  | FloatClass.PNormal => PNormal_ord | FloatClass.NNormal => NNormal_ord
+  | FloatClass.PSubn => PSubn_ord | FloatClass.NSubn => NSubn_ord
+  | FloatClass.PInf => PInf_ord | FloatClass.NInf => NInf_ord
+  | FloatClass.PZero => PZero_ord | FloatClass.NZero => NZero_ord | FloatClass.NaN => NaN_ord end.
+Lemma float_classify_reduces pfs :
+  prim_funs_env_wellformed cenv penv pfs ->
+  operation_reduces cenv fenv penv pfs (WFloat PrimFloatclassify).
+Proof.
+  intros [_ W]. apply fixed_size_op_reduces; first reflexivity.
+  intros hs s f m hp xs vs v code budget I Hm Hg Hb M A Hemit
+    [p [fn [name [str [b [arity [Hfn [Hprim [Hop Hv]]]]]]]]].
+  have S := W _ _ _ _ _ _ Hprim Hop Hfn Hv. clear W Hop Hfn Hv Hprim.
+  destruct xs as [|x [|y [|z tl]]]; try discriminate. injection Hemit as <-.
+  repeat match goal with H : List.Forall2 _ _ _ |- _ => inversion H; subst; clear H end.
+  cbn in S. repeat match type of S with context [match ?u with _ => _ end] =>
+      is_var u; destruct u; cbn in S; try contradiction end.
+  match goal with L : local_arg _ _ (FV ?a) _ |- _ =>
+    destruct (raw_float_load hs s f m hp x a Hm Hg Hb L) as [w [Rep R]] end.
+  destruct S as [tag [-> [Ho Har]]]. rewrite (classify_fields _ _ Rep) in Ho. fold (class_ord (class_of_fields w)) in Ho.
+  destruct (float_fields_run hs s f x w R) as [Re Rm].
+  have Bm : (0 <= fraction64 w < 2^52)%Z by (unfold fraction64; apply Z.mod_pos_bound; lia).
+  have Be : (0 <= exponent64 w < 2048)%Z by (unfold exponent64; apply Z.mod_pos_bound; lia).
+  have Rmax := word_eq_const hs s f _ (exponent64 w) 2047%Z ltac:(lia) ltac:(lia) Re.
+  have Rez := word_zero_test hs s f _ (exponent64 w) ltac:(lia) Re.
+  have Rmz := word_zero_test hs s f _ (fraction64 w) ltac:(lia) Rm.
+  have Rneg := negative64_run hs s f x w R.
+  split.
+  - exists s,(Val_unboxed (2*class_ord (class_of_fields w)+1)%N). split.
+    + set (sel := fun code yes no => code ++ [BI_if (BT_valtype (Some (T_num T_i32))) yes no]).
+      set (ifneg := fun neg pos => sel (f64_is_negative x) (unboxed_ord neg) (unboxed_ord pos)).
+      set (mez := f64_mantissa_field x ++ [BI_testop T_i64 TO_eqz]).
+      change (run hs s f (sel (f64_exponent_field x ++ [BI_const_num (word 2047);BI_relop T_i64 (Relop_i ROI_eq)])
+        (sel mez (ifneg NInf_ord PInf_ord) (unboxed_ord NaN_ord))
+        (sel (f64_exponent_field x ++ [BI_testop T_i64 TO_eqz])
+          (sel mez (ifneg NZero_ord PZero_ord) (ifneg NSubn_ord PSubn_ord))
+          (ifneg NNormal_ord PNormal_ord))) (VAL_int32 (N_to_i32 (2*class_ord (class_of_fields w)+1)))).
+      unfold class_of_fields.
+      destruct (exponent64 w =? 2047)%Z, (exponent64 w =? 0)%Z, (fraction64 w =? 0)%Z, (negative64 w);
+        repeat first [apply rt_refl | apply i32_if_expr with (c:=true); [assumption|]
+                     |apply i32_if_expr with (c:=false); [assumption|]].
+    + split; first exact I. split; first reflexivity. split.
+      * intros mm k Hmem Hhp B. specialize (M _ _ Hmem Hhp B). lia.
+      * split; first auto. eapply Rconstr_unboxed_v with (ord:=class_ord (class_of_fields w)); try assumption; try lia.
+        destruct (class_of_fields w); compute; intuition discriminate.
+  - intros r ds fv Hsub. destruct (rt_then_t_or_eq _ _ _ _ Hsub) as [E|Ht]; first discriminate.
+    destruct (subval_v_constr _ _ _ Ht) as [u [Hu Hin]]. inversion Hin.
 Qed.
 End Simulation.
