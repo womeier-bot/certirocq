@@ -31,3 +31,31 @@
  (action
   (system
    "rocq c -quiet -Q %{workspace_root}/plugins/plugin CertiRocq.Plugin -Q . CertiRocq.Tests uint63_unit_tests.v && node js/run_uint63_unit_tests.js")))
+
+(rule
+ (alias runtest-floats)
+ (deps
+  (glob_files %{workspace_root}/plugins/plugin/*.vo)
+  %{lib:rocq-certirocq.plugin:certirocq_plugin.cmxs}
+  %{lib:rocq-certirocq.plugin:../META}
+  float_unit_tests.v
+  (glob_files_rec js/**))
+ (action
+  (system
+   "rocq c -quiet -Q %{workspace_root}/plugins/plugin CertiRocq.Plugin -Q . CertiRocq.Tests float_unit_tests.v && node js/run_float_unit_tests.js")))
+
+(rule
+ (alias runtest-strings)
+ (deps
+  (glob_files %{workspace_root}/plugins/plugin/*.vo)
+  %{lib:rocq-certirocq.plugin:certirocq_plugin.cmxs}
+  %{lib:rocq-certirocq.plugin:../META}
+  string_unit_tests.v
+  (glob_files_rec js/**))
+ (action
+  (system
+   "rocq c -quiet -Q %{workspace_root}/plugins/plugin CertiRocq.Plugin -Q . CertiRocq.Tests string_unit_tests.v && node js/run_string_unit_tests.js")))
+
+(alias
+ (name runtest)
+ (deps (alias runtest-floats) (alias runtest-strings)))

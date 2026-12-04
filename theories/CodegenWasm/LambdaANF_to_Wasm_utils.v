@@ -1448,17 +1448,17 @@ Proof.
   destruct (mem_grow m0 bytes)=>//. inv H. reflexivity.
 Qed.
 
-Lemma mem_grow_load : forall a m m' maxlim,
+Lemma mem_grow_load_pages : forall a m m' maxlim pages,
   (m.(meminst_type).(lim_max) = Some maxlim)%N ->
-  mem_grow m 1 = Some m' ->
+  mem_grow m pages = Some m' ->
   (a + 8 <= mem_length m)%N ->
   load_i32 m a = load_i32 m' a /\ load_i64 m a = load_i64 m' a.
 Proof.
   unfold load_i32, load_i64, load, mem_grow. intros.
-  destruct ((mem_size m + 1 <=? mem_limit_bound)%N) eqn:Hbnd=>//.
-  destruct (memory.mem_grow (1 * page_size) (meminst_data m)) eqn:Hgrow=>//.
+  destruct ((mem_size m + pages <=? mem_limit_bound)%N) eqn:Hbnd=>//.
+  destruct (memory.mem_grow (pages * page_size) (meminst_data m)) eqn:Hgrow=>//.
   destruct (lim_max (meminst_type m)) eqn:Hlim=>//.
-  destruct (mem_size m + 1 <=? u)%N eqn:Hsize=>//.
+  destruct (mem_size m + pages <=? u)%N eqn:Hsize=>//.
   split.
   - (* i32 *)
     destruct (a + (0 + 4) <=? mem_length m)%N eqn:Hb; try lia.
@@ -1497,6 +1497,13 @@ Proof.
       destruct (mem_lookup (a + 0 + 6) m0)=>//.
     erewrite <- memory.mem_grow_lookup; eauto; lia.
 Qed.
+
+Corollary mem_grow_load : forall a m m' maxlim,
+  m.(meminst_type).(lim_max) = Some maxlim ->
+  mem_grow m 1 = Some m' ->
+  (a + 8 <= mem_length m)%N ->
+  load_i32 m a = load_i32 m' a /\ load_i64 m a = load_i64 m' a.
+Proof. intros. eapply mem_grow_load_pages; eassumption. Qed.
 
 Lemma mem_length_upper_bound : forall m,
   (mem_size m <= max_mem_pages)%N ->

@@ -15,9 +15,12 @@ From CertiRocq Require Import
   LambdaANF.term
   LambdaANF.cps_show
   CodegenWasm.LambdaANF_to_Wasm_restrictions
-  CodegenWasm.LambdaANF_to_Wasm_primints.
+  CodegenWasm.LambdaANF_to_Wasm_primints
+  CodegenWasm.LambdaANF_to_Wasm_primfloats.
 
 From MetaRocq.Utils Require Import bytestring MRString.
+From CertiRocq Require CodegenWasm.LambdaANF_to_Wasm_primstrings.
+Module PrimStrings := LambdaANF_to_Wasm_primstrings.
 
 Import MonadNotation compM.
 
@@ -220,37 +223,25 @@ Fixpoint create_case_nested_if_chain (boxed : bool) (v : localidx) (es : list (N
 Definition translate_primitive_value (p : AstCommon.primitive_value) : error Wasm_int.Int64.int :=
   match projT1 p as tag return prim_value tag -> error Wasm_int.Int64.T with
   | AstCommon.primInt => fun i => Ret (Wasm_int.Int64.repr (Uint63.to_Z i))
-  | AstCommon.primFloat => fun f => Err "Extraction of floats to Wasm not yet supported"
+  | AstCommon.primFloat => fun f => Ret (Wasm_int.Int64.repr (bits_of_primfloat f))
   | AstCommon.primString => fun f => Err "Extraction of strings to Wasm not yet supported"
   end (projT2 p).
 
 
 (* **** TRANSLATE PRIMITIVE OPERATIONS **** *)
 
-(* actual translation in [LambdaANF_to_Wasm_primints.v] file *)
-Definition translate_primitive_operation (nenv : name_env) (lenv : localvar_env) (p : primitive) (args : list var) : error (list basic_instruction) :=
-  let op_name := p.(prim_name) in
-  match KernameMap.find op_name primop_map with
-  | Some op =>
-      match args with
-      | [ x ] =>
-          x_var <- translate_var nenv lenv x "translate primitive unop operand";;
-          translate_primitive_unary_op glob_mem_ptr op x_var
+Inductive wasm_primitive :=
+| WInt (op : primop)
+| WFloat (op : primfloatop)
+| WString (op : PrimStrings.stringop).
 
-      | [ x ; y ] =>
-          x_var <- translate_var nenv lenv x "translate primitive binary operator 1st operand";;
-          y_var <- translate_var nenv lenv y "translate primitive binary operator 2nd operand";;
-          translate_primitive_binary_op glob_mem_ptr glob_tmp1 glob_tmp2 glob_tmp3 glob_tmp4 op x_var y_var
-
-      | [ x ; y ; z ] =>
-          x_var <- translate_var nenv lenv x "translate primitive ternary operator 1st operand" ;;
-          y_var <- translate_var nenv lenv y "translate primitive ternary operator 2nd operand" ;;
-          z_var <- translate_var nenv lenv z "translate primitive ternary operator 3rd operand" ;;
-          translate_primitive_ternary_op glob_mem_ptr glob_tmp1 glob_tmp2 glob_tmp3 glob_tmp4 glob_tmp_i32 op x_var y_var z_var
-
-      | _ => Err "Only primitive operations with 1, 2 or 3 arguments are supported"
-      end
-  | _ => Err ("Unsupported primitive operator: " ++ (Kernames.string_of_kername op_name))%bs
+Definition lookup_primitive kn :=
+  match KernameMap.find kn primop_map with
+  | Some op => Some (WInt op)
+  | None => match KernameMap.find kn primfloat_map with
+            | Some op => Some (WFloat op)
+            | None => option_map WString (KernameMap.find kn PrimStrings.string_map)
+            end
   end.
 
 (* **** GROWING THE LINEAR MEMORY **** *)
@@ -289,6 +280,42 @@ Definition call_grow_mem_if_necessary (mem : N) (required_bytes : N) : list basi
 
 
 (* ***** EXPRESSIONS (except fundefs) ****** *)
+
+Definition string_literal_code (p : primitive_value) :=
+  match p with
+  | existT AstCommon.primString s =>
+      Some (PrimStrings.string_literal glob_mem_ptr glob_tmp_i32 glob_out_of_mem
+                glob_tmp1 glob_tmp2 max_mem_pages s)
+  | _ => None
+  end.
+
+Fixpoint primitive_operands (nenv : name_env) (lenv : localvar_env) (xs : list var)
+  : error (list localidx) :=
+  match xs with
+  | [] => Ret []
+  | x :: tl => i <- translate_var nenv lenv x "primitive operand" ;;
+               is <- primitive_operands nenv lenv tl ;; Ret (i :: is)
+  end.
+
+Definition primitive_reservation (op : wasm_primitive) mem :=
+  match op with
+  | WString (PrimStrings.MaxLength | PrimStrings.Length | PrimStrings.Get) =>
+    call_grow_mem_if_necessary mem 52%N
+  | WString _ => ([], 0%N)
+  | _ => call_grow_mem_if_necessary mem 52%N
+  end.
+
+Definition emit_primitive op (xs : list localidx) :=
+  match op, xs with
+  | WInt i, [x] => translate_primitive_unary_op glob_mem_ptr i x
+  | WInt i, [x;y] => translate_primitive_binary_op glob_mem_ptr glob_tmp1 glob_tmp2 glob_tmp3 glob_tmp4 i x y
+  | WInt i, [x;y;z] => translate_primitive_ternary_op glob_mem_ptr glob_tmp1 glob_tmp2 glob_tmp3 glob_tmp4 glob_tmp_i32 i x y z
+  | WFloat f, [x] => translate_primitive_float_unary_op glob_mem_ptr glob_tmp1 glob_tmp2 f x
+  | WFloat f, [x;y] => translate_primitive_float_binary_op glob_mem_ptr glob_tmp1 glob_tmp2 f x y
+  | WString s, _ => PrimStrings.string_op glob_mem_ptr glob_tmp_i32 glob_out_of_mem
+                       glob_tmp1 glob_tmp2 glob_tmp3 max_mem_pages s xs
+  | _, _ => Err "Unsupported primitive arity"
+  end.
 
 Fixpoint translate_body (nenv : name_env) (cenv : ctor_env) (lenv: localvar_env) (fenv : fname_env) (penv : prim_env) (e : exp) (mem : N) : error (list basic_instruction) :=
    match e with
@@ -378,6 +405,11 @@ Fixpoint translate_body (nenv : name_env) (cenv : ctor_env) (lenv: localvar_env)
 
    | Eprim_val x p e' =>
        x_var <- translate_var nenv lenv x "translate_body prim val" ;;
+       match string_literal_code p with
+       | Some code =>
+           rest <- translate_body nenv cenv lenv fenv penv e' 0%N ;;
+           Ret (code ++ [BI_local_set x_var] ++ rest)
+       | None =>
        val <- translate_primitive_value p ;;
        let instrs :=
             [ BI_global_get glob_mem_ptr
@@ -396,17 +428,21 @@ Fixpoint translate_body (nenv : name_env) (cenv : ctor_env) (lenv: localvar_env)
        let mem' := snd p in
        following_instr <- translate_body nenv cenv lenv fenv penv e' mem' ;;
        Ret (grow_instr ++ instrs ++ following_instr)
+       end
    | Eprim x p ys e' =>
        match M.get p penv with
        | None => Err "Primitive operation not found in prim_env"
        | Some p' =>
            x_var <- translate_var nenv lenv x "translate_exp prim op" ;;
-           prim_op_instrs <- translate_primitive_operation nenv lenv p' ys ;;
-           let p := call_grow_mem_if_necessary mem 52%N in (* 28 bytes plus 24 for some luft for invariants *)
-           let grow_instr := fst p in
-           let mem' := snd p in
-           following_instr <- translate_body nenv cenv lenv fenv penv e' mem' ;;
-           Ret (grow_instr ++ prim_op_instrs ++ [ BI_local_set x_var ]  ++ following_instr)
+           match lookup_primitive p'.(prim_name) with
+           | None => Err ("Unsupported primitive operator: " ++ Kernames.string_of_kername p'.(prim_name))%bs
+           | Some op =>
+               xs <- primitive_operands nenv lenv ys ;;
+               code <- emit_primitive op xs ;;
+               let '(grow, mem') := primitive_reservation op mem in
+               following_instr <- translate_body nenv cenv lenv fenv penv e' mem' ;;
+               Ret (grow ++ code ++ [ BI_local_set x_var ] ++ following_instr)
+           end
        end
    | Ehalt x =>
      x_var <- translate_var nenv lenv x "translate_body halt";;

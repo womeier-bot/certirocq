@@ -13,6 +13,7 @@ From CertiRocq Require Import
   CodegenWasm.LambdaANF_to_Wasm
   CodegenWasm.LambdaANF_to_Wasm_utils
   CodegenWasm.LambdaANF_to_Wasm_correct
+  CodegenWasm.LambdaANF_to_Wasm_prims_spec
   CodegenWasm.LambdaANF_to_Wasm_primints
   CodegenWasm.LambdaANF_to_Wasm_restrictions.
 
@@ -1222,7 +1223,7 @@ Qed.
    and the constructor environment contains all constructors that may be returned,
    and the constructors have the expected ordinals (i.e. the ones used in the translation section).
  *)
-Definition prim_funs_env_wellformed (cenv : ctor_env) (penv : prim_env) (prim_funs : M.t (list term.val -> option term.val)) : Prop :=
+Definition primint_funs_env_wellformed (cenv : ctor_env) (penv : prim_env) (prim_funs : M.t (list term.val -> option term.val)) : Prop :=
   forall p op_name s b n op f vs v,
     M.get p penv = Some (Pipeline_utils.mk_primitive op_name s b n) ->       (* penv = primitive function environment obtained from previous pipeline stage *)
     KernameMap.find op_name primop_map = Some op -> (* primop_map = environment of supported primitive operations *)
@@ -1241,10 +1242,25 @@ Definition prim_funs_env_wellformed (cenv : ctor_env) (penv : prim_env) (prim_fu
       /\ M.get c1_tag cenv = Some (Build_ctor_ty_info (Common.BasicAst.nNamed "C1"%bs) (Common.BasicAst.nNamed "carry"%bs) it_carry 1%N C1_ord)
       /\ M.get pair_tag cenv = Some (Build_ctor_ty_info (Common.BasicAst.nNamed "pair"%bs) (Common.BasicAst.nNamed "prod"%bs) it_prod 2%N pair_ord).
 
+(** The source oracle for an [Eprim] must implement the primitive named by
+    [penv]. In particular the Wasm simulation is not an environment premise. *)
+Definition prim_funs_env_wellformed (cenv : ctor_env) (penv : prim_env)
+    (pfs : M.t (list term.val -> option term.val)) : Prop :=
+  primint_funs_env_wellformed cenv penv pfs /\
+  forall p pr f vs v op,
+    M.get p penv = Some pr ->
+    lookup_primitive (Pipeline_utils.prim_name pr) = Some op ->
+    M.get p pfs = Some f -> f vs = Some v ->
+    match op with
+    | WString s => string_result cenv s vs v
+    | WFloat fl => float_result cenv fl vs v
+    | WInt _ => True (* specified by the first conjunct *)
+    end.
+
 (* Application of primitive operators can never evaluate to a function value *)
 Lemma primop_value_not_funval :
   forall p pfs f' vs v op op_name str b op_arr,
-    prim_funs_env_wellformed cenv penv pfs ->
+    primint_funs_env_wellformed cenv penv pfs ->
     M.get p pfs = Some f' ->
     M.get p penv = Some (Pipeline_utils.mk_primitive op_name str b op_arr) ->
     KernameMap.find op_name primop_map = Some op ->
@@ -1913,12 +1929,35 @@ Proof with eassumption.
 Qed.
 
 
-Theorem primitive_operation_reduces_proof : forall pfs,
-    prim_funs_env_wellformed cenv penv pfs ->
-    primitive_operation_reduces cenv fenv penv pfs.
+Lemma preallocated_int_reduces : forall pfs,
+  primint_funs_env_wellformed cenv penv pfs ->
+  forall lenv state s f fds f' (x : var) (x' : localidx) (p : prim) op_name str b op_arr op
+         (ys : list var) (e : exp) (vs : list val) (rho : env) (v : val) instrs mem,
+    M.get p pfs = Some f' ->
+    M.get p penv = Some (Pipeline_utils.mk_primitive op_name str b op_arr) ->
+    KernameMap.find op_name primop_map = Some op ->
+    map_injective lenv -> domains_disjoint lenv fenv ->
+    (forall f, (exists res, find_def f fds = Some res) <-> (exists i, fenv ! f = Some i)) ->
+    (forall var varIdx, @repr_var lenv var varIdx -> N.to_nat varIdx < length (f_locs f)) ->
+    @repr_var lenv x x' ->
+    rel_env_LambdaANF_Wasm cenv fenv penv (lenv:=lenv) (Eprim x p ys e) rho s f fds ->
+    @repr_primitive_operation lenv op ys instrs ->
+    INV fenv s f -> min_available_memory s (f_inst f) (52 + mem)%N ->
+    get_list ys rho = Some vs -> f' vs = Some v ->
+    exists s' f',
+      reduce_trans (state, s, f, map AI_basic (instrs ++ [ BI_local_set x' ])) (state, s', f', []) /\
+      INV fenv s' f' /\ f_inst f = f_inst f' /\ s_funcs s = s_funcs s' /\
+      min_available_memory s' (f_inst f) mem /\
+      rel_env_LambdaANF_Wasm cenv fenv penv (lenv:=lenv) e (M.set x v rho) s' f' fds /\
+      (forall wal val, repr_val_LambdaANF_Wasm cenv fenv penv val s (f_inst f) wal ->
+                       repr_val_LambdaANF_Wasm cenv fenv penv val s' (f_inst f') wal) /\
+      (exists wal,
+         f' = {|f_locs := set_nth (VAL_num (VAL_int32 (wasm_value_to_i32 wal))) (f_locs f)
+                                  (N.to_nat x') (VAL_num (VAL_int32 (wasm_value_to_i32 wal)))
+               ; f_inst := f_inst f |} /\
+         repr_val_LambdaANF_Wasm cenv fenv penv v s' (f_inst f') wal).
 Proof.
   intros pfs Hpfs.
-  unfold primitive_operation_reduces.
   intros ????????????????????? Hf' Hpenv Hop HlenvInjective Hdisjoint HfenvWf
     HlocsInBounds Hrepr_x HrelE HprimRepr Hinv HenoughM Hys_vs HprimResSome.
 

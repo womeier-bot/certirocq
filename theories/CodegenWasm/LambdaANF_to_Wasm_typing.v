@@ -299,6 +299,98 @@ Proof.
 Unshelve. all: by repeat constructor.
 Qed.
 
+(** Type primitive code left-to-right, framing the part of the operand
+    stack below the current instruction's arguments. *)
+Ltac typed_frame n :=
+  lazymatch goal with |- be_typing _ _ (Tf ?s _) =>
+    let pre := eval cbv in (List.firstn (Nat.sub (List.length s) n) s) in
+    lazymatch pre with [] => idtac | _ => apply bet_weakening with (ts:=pre) end
+  end.
+Ltac prim_code_typing hc hm :=
+  try unfold PrimStrings.abort; try unfold PrimStrings.write_descriptor; try unfold PrimStrings.finish;
+  lazymatch goal with
+  | |- be_typing _ [] (Tf [] []) => apply bet_empty
+  | |- be_typing _ (?e :: ?e' :: ?tl) _ =>
+    eapply bet_composition' with (es1:=[e]) (es2:=e'::tl);
+      [prim_code_typing hc hm|cbn [cat]; prim_code_typing hc hm]
+  | |- be_typing _ [BI_const_num _] _ => typed_frame 0; apply bet_const_num
+  | |- be_typing _ [BI_local_get ?x] _ => typed_frame 0; apply bet_local_get; eapply hc; eassumption
+  | |- be_typing _ [BI_load _ _ _] _ => typed_frame 1; eapply bet_load; [exact hm|reflexivity]
+  | |- be_typing _ [BI_testop _ _] _ => typed_frame 1; apply bet_testop; reflexivity
+  | |- be_typing _ [BI_unop _ _] _ => typed_frame 1; apply bet_unop; reflexivity
+  | |- be_typing _ [BI_memory_copy] _ => typed_frame 3; eapply bet_memory_copy; exact hm
+  | |- be_typing _ [BI_memory_fill] _ => typed_frame 3; eapply bet_memory_fill; exact hm
+  | |- be_typing _ [BI_block (BT_valtype None) _] _ =>
+      typed_frame 0; apply bet_block with (tn:=[]) (tm:=[]); [reflexivity|prim_code_typing hc hm]
+  | |- be_typing _ [BI_loop (BT_valtype None) _] _ =>
+      typed_frame 0; apply bet_loop with (tn:=[]) (tm:=[]); [reflexivity|prim_code_typing hc hm]
+  | |- be_typing _ [BI_br_if _] _ => apply bet_br_if with (ts:=[]); reflexivity
+  | |- be_typing _ [BI_br _] _ => apply bet_br with (ts:=[]) (t1s:=[]); reflexivity
+  | |- be_typing _ [BI_if (BT_valtype (Some ?t)) _ _] _ =>
+      typed_frame 1; apply bet_if_wasm with (tn:=[]) (tm:=[t]); [reflexivity|prim_code_typing hc hm|prim_code_typing hc hm]
+  | |- be_typing _ [BI_binop _ _] _ => typed_frame 2; apply bet_binop; reflexivity
+  | |- be_typing _ [BI_relop _ _] _ => typed_frame 2; apply bet_relop; reflexivity
+  | |- be_typing _ [BI_cvtop _ _ _ _] _ => typed_frame 1; apply bet_cvtop; reflexivity
+  | |- be_typing _ [BI_global_get _] _ => typed_frame 0; solve_bet hc
+  | |- be_typing _ [BI_global_set _] _ => typed_frame 1; solve_bet hc
+  | |- be_typing _ [BI_store _ _ _] _ => typed_frame 2; eapply bet_store; [exact hm|reflexivity]
+  | |- be_typing _ [BI_memory_size] _ => typed_frame 0; eapply bet_memory_size; exact hm
+  | |- be_typing _ [BI_memory_grow] _ => typed_frame 1; eapply bet_memory_grow; exact hm
+  | |- be_typing _ [BI_return] _ => apply bet_return with (t1s:=[]) (ts:=[]); apply hc
+  | |- be_typing _ [BI_if (BT_valtype None) _ _] _ =>
+      typed_frame 1; eapply bet_if_wasm with (tn:=[]) (tm:=[]); [reflexivity|prim_code_typing hc hm|prim_code_typing hc hm]
+  | |- be_typing _ (?e :: ?tl) _ =>
+      eapply bet_composition' with (es1:=[e]) (es2:=tl);
+        [prim_code_typing hc hm|prim_code_typing hc hm]
+  | |- be_typing ?c ?code ?tf =>
+      let normal := eval hnf in code in
+      progress change (be_typing c normal tf); prim_code_typing hc hm
+  end.
+
+Lemma string_literal_typing lenv c str :
+  context_restr lenv c ->
+  be_typing c (PrimStrings.string_literal glob_mem_ptr glob_tmp_i32 glob_out_of_mem
+      glob_tmp1 glob_tmp2 max_mem_pages str) (Tf [] [T_num T_i32]).
+Proof.
+  intro Hc. assert (exists m, lookup_N (tc_mems c) 0%N = Some m) as [m Hm].
+  { destruct (tc_mems c) eqn:E; cbn; eauto. exfalso. by apply Hc. }
+  unfold PrimStrings.string_literal.
+  eapply bet_composition' with (t2s:=[]); first (prim_code_typing Hc Hm).
+  eapply bet_composition' with (t2s:=[]); first (cbn; prim_code_typing Hc Hm).
+  eapply bet_composition' with (t2s:=[]); last (cbn; prim_code_typing Hc Hm).
+  generalize 8%N. induction (PrimStringAxioms.to_list str) as [|ch tl IH]; intro off.
+  - apply bet_empty.
+  - eapply bet_composition' with (es1:=[_;_;_]) (es2:=PrimStrings.literal_stores glob_mem_ptr (N.succ off) tl) (t2s:=[]);
+      [prim_code_typing Hc Hm|apply IH].
+Qed.
+
+Lemma emitted_int_repr lenv op ys xs instrs :
+  List.Forall2 (@repr_var lenv) ys xs ->
+  emit_primitive (WInt op) xs = compM.Ret instrs ->
+  @repr_primitive_operation lenv op ys instrs.
+Proof.
+  intros H Hemit. destruct xs as [|a [|b [|d [|u tl]]]]; try discriminate;
+    repeat match goal with h : List.Forall2 _ _ _ |- _ => inversion h; subst; clear h end;
+    destruct op; cbn in Hemit; try discriminate; injection Hemit as <-;
+    econstructor; eauto; constructor.
+Qed.
+
+Lemma emitted_nonint_typing lenv c op ys xs instrs :
+  context_restr lenv c ->
+  List.Forall2 (@repr_var lenv) ys xs ->
+  emit_primitive op xs = compM.Ret instrs ->
+  be_typing c instrs (Tf [] [T_num T_i32]).
+Proof.
+  intros Hc Hargs Hemit. destruct op as [i|f|s].
+  - eapply prim_op_typing; [exact Hc|]. eapply emitted_int_repr; eassumption.
+  all: assert (exists m, lookup_N (tc_mems c) 0%N = Some m) as [m Hm] by
+    (destruct (tc_mems c) eqn:E; cbn; eauto; exfalso; now apply Hc).
+  all: destruct xs as [|x [|y [|z [|u tl]]]];
+    repeat match goal with h : List.Forall2 _ _ (_ :: _) |- _ => inversion h; subst; clear h end.
+  all: first [destruct f | destruct s]; cbn in Hemit; try discriminate; injection Hemit as <-;
+    prim_code_typing Hc Hm.
+Qed.
+
 Theorem repr_expr_LambdaANF_Wasm_typing {lenv} : forall e e' mem c,
   @context_restr lenv c ->
   expression_restricted cenv e ->
@@ -371,18 +463,24 @@ Proof.
       destruct (tc_mems c0) eqn:Hc; cbn; eauto. by apply Hcontext' in Hc. }
     eapply bet_composition'. prepare_solve_bet; try solve_bet Hcontext'.
     inv Hrestr'. by apply IH.
+  - (* String literal *)
+    intros x x' p body body' instrs budget Hx Hbody IHbody Hlit ctx Hctx Hr.
+    destruct p as [tag str]. destruct tag; cbn in Hlit; try discriminate. injection Hlit as <-.
+    eapply bet_composition'. eapply string_literal_typing; exact Hctx.
+    eapply bet_composition'. apply bet_local_set. eapply Hctx. exact Hx.
+    inv Hr. now apply IHbody.
   - (* Eprim *)
-    intros ??????????????? Hvar Hexpr' IH Hp Hop HprimOp Hgrow ? Hcontext' Hrestr'.
-    (* Remove the assumption 'KernameMap.find op_name primop_map = Some op' from the context
-       as this causes e.g. discriminate to hang *)
-    clear Hop.
-    assert (exists m, lookup_N (tc_mems c0) 0 = Some m) as [m Hm]. {
-      destruct (tc_mems c0) eqn:Hc; cbn; eauto. by apply Hcontext' in Hc. }
-    eapply bet_composition'. eapply call_grow_mem_if_necessary_typing; eassumption.
-    eapply bet_composition'. prepare_solve_bet; try solve_bet Hcontext'.
-    eapply prim_op_typing; eauto.
-    prepare_solve_bet. solve_bet Hcontext'.
-    inv Hrestr'; by apply IH.
+    intros x x' p name str b arity op ys xs body body' instrs budget budget' grow
+      Hx Hbody IHbody Hp Hop Hargs Hemit Hreserve ctx Hctx Hr. clear Hop.
+    eapply bet_composition' with (t2s:=[]).
+    + destruct op as [intop|floatop|stringop]; cbn in Hreserve.
+      1,2: eapply call_grow_mem_if_necessary_typing; [exact Hctx|apply (call_grow_mem_if_necessary_correct _ _ _ Hreserve)].
+      destruct stringop; cbn in Hreserve;
+        first [eapply call_grow_mem_if_necessary_typing; [exact Hctx|apply (call_grow_mem_if_necessary_correct _ _ _ Hreserve)]
+              |inv Hreserve; apply bet_empty].
+    + eapply bet_composition'. eapply emitted_nonint_typing; eassumption.
+      eapply bet_composition'. apply bet_local_set. eapply Hctx. exact Hx.
+      inv Hr. now apply IHbody.
   - (* repr_branches nil *)
     intros ?????? Hcontext' Hrestr' Hvar Hboxed Hunboxed.
     inv Hboxed. inv Hunboxed. by split; solve_bet Hcontext'.

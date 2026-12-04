@@ -55,7 +55,8 @@
   inline_letapp InlineProjections Inlining Inlining0 Int0 IntDef Integers
   Interfaces Interned IntLevels IntvSets Iteration Kernames Kildall
   lambda_lifting LambdaANF_to_C LambdaANF_to_Wasm
-  LambdaANF_to_Wasm_primints LambdaANF_to_Wasm_restrictions Lattice
+  LambdaANF_to_Wasm_primfloats LambdaANF_to_Wasm_primints
+  LambdaANF_to_Wasm_primstrings LambdaANF_to_Wasm_restrictions Lattice
   leb128 Levels lift_literals Linear Linearize Lineartyping List0
   list_extra List_util ListDef Liveness Locations Logic0 LTL Mach
   Machregs map_util Maps maps_util Memdata Memory memory0 Memtype
