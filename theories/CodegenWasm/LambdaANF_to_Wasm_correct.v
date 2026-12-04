@@ -5354,7 +5354,23 @@ Qed.
 (** The successful allocation tail, starting immediately after the memory
     size/grow check. The stack result is related by the same value relation
     that the continuation uses. *)
-Lemma string_literal_initialise str state fr base sr m :
+Definition values_preserved s s' fr := forall val wal, repr_val_LambdaANF_Wasm val s (f_inst fr) wal ->
+                             repr_val_LambdaANF_Wasm val s' (f_inst fr) wal.
+
+Definition string_writer str state fr base code (s0 : store_record) :=
+  let len := Z.to_N (Uint63.to_Z (PrimString.length str)) in
+  forall s m stop,
+  INV s fr -> values_preserved s0 s fr ->
+  smem s (f_inst fr) = Some m ->
+  sglob_val s (f_inst fr) glob_mem_ptr = Some (VAL_num (VAL_int32 (N_to_i32 base))) ->
+  sglob_val s (f_inst fr) glob_tmp1 = Some (VAL_num (VAL_int64 (Wasm_int.Int64.repr (Z.of_N len)))) ->
+  (Z.of_N base < Wasm_int.Int32.modulus)%Z ->
+  (base+8+len <= stop <= mem_length m)%N ->
+  load_i32 m base = Some (VAL_int32 (N_to_i32 (base+8))) ->
+  load_i32 m (base+4)%N = Some (VAL_int32 (N_to_i32 len)) ->
+  payload_effect str state fr base s m stop code.
+
+Lemma string_initialise str state fr base sr m code :
   let len := Z.to_N (Uint63.to_Z (PrimString.length str)) in
   let stop := Z.to_N (string_end (Z.of_N base) (Z.of_N len)) in
   lookup_N (inst_mems (f_inst fr)) 0%N = Some 0%N ->
@@ -5366,11 +5382,12 @@ Lemma string_literal_initialise str state fr base sr m :
     Some (VAL_num (VAL_int64 (Wasm_int.Int64.repr (Z.of_N stop)))) ->
   (exists n, base = 2*n)%N ->
   INV sr fr ->
+  string_writer str state fr base code sr ->
   (Z.of_N stop < Wasm_int.Int32.modulus)%Z -> (stop + 8 <= mem_length m)%N ->
   exists sr' m',
     reduce_trans (state,sr,fr,map AI_basic
       (PrimStrings.write_descriptor glob_mem_ptr glob_tmp1 ++
-       PrimStrings.literal_stores glob_mem_ptr 8%N (PrimStringAxioms.to_list str) ++
+       code ++
        PrimStrings.finish glob_mem_ptr glob_tmp2))
       (state,sr',fr,[AI_basic (BI_const_num (VAL_int32 (N_to_i32 base)))]) /\
     repr_val_LambdaANF_Wasm (Vprim (AstCommon.primString;str)) sr' (f_inst fr) (Val_ptr base) /\
@@ -5380,7 +5397,7 @@ Lemma string_literal_initialise str state fr base sr m :
     (forall val wal, repr_val_LambdaANF_Wasm val sr (f_inst fr) wal ->
                      repr_val_LambdaANF_Wasm val sr' (f_inst fr) wal).
 Proof.
-  intros len stop Hi Hm Hg Hn He Hal I Hsmall Hroom.
+  intros len stop Hi Hm Hg Hn He Hal I Writer Hsmall Hroom.
   pose proof (string_end_spec (Z.of_N base) (Z.of_N len)) as [Hbound Hmultiple].
   assert (Hb : (base+8+len <= stop)%N) by (unfold stop; lia).
   assert (Hbase : (Z.of_N base < Wasm_int.Int32.modulus)%Z) by lia.
@@ -5391,13 +5408,34 @@ Proof.
     as [sd [md [Hd [Hmd [Hptr [Hlength [Hsd [Hmaxd [Hglobs [Hfd [Hsize [HF4 HF8]]]]]]]]]]]].
   assert (Hglobals : forall i, sglob_val sd (f_inst fr) i = sglob_val sr (f_inst fr) i).
   { intros. unfold sglob_val, sglob, sglob_ind. now rewrite Hglobs. }
-  destruct (literal_after_reserve_reduce str state fr base sd md Hi Hmd
-      ltac:(now rewrite Hglobals) ltac:(now rewrite Hglobals) Hbase Hsmall
-      ltac:(change (stop <= mem_length md)%N; lia) Hptr Hlength)
-    as [sf [mf [Htail [Hmf [Hstr [Hstop [Hwrite [Hff [Hlenf [Ht [HF4' HF8']]]]]]]]]]].
-  rewrite Hsd replace_memory_twice in Hwrite.
   have J := I. destruct J as [_ [_ [_ [_ [_ [_ [Hlin _]]]]]]].
   destruct Hlin as [Hidx [m0 [Hm0 [sz [Hsz [Hmax Hpages]]]]]]. assert (m0 = m) by congruence. subst m0 sz.
+  assert (Id : INV sd fr).
+  { rewrite Hsd. eapply update_mem_preserves_INV with (m:=m) (m':=md) (vd:=md);
+      [exact I|exact Hm|lia|congruence| |reflexivity].
+    exists (mem_size m). split; last assumption. unfold mem_size. now rewrite Hsize. }
+  assert (Pd : values_preserved sr sd fr).
+  { intros val wal Hv. have B := mem_length_upper_bound _ Hpages.
+    change ((max_mem_pages + 1) * page_size)%N with 1966145536%N in B.
+    eapply val_relation_depends_on_mem_smaller_than_gmp_and_funcs with
+      (m:=m) (m':=md) (gmp:=base) (gmp':=base). 11: exact Hv.
+    - congruence.
+    - exact Hm.
+    - exact Hmd.
+    - exact Hg.
+    - change Wasm_int.Int32.modulus with 4294967296%Z. lia.
+    - now rewrite Hglobals.
+    - change Wasm_int.Int32.modulus with 4294967296%Z. lia.
+    - lia.
+    - intros a Ha. destruct (enough_space_to_load m a ltac:(lia)) as [u Hu]. rewrite Hu. symmetry. now apply HF4.
+    - intros a Ha. destruct (enough_space_to_load_i64 m a ltac:(lia)) as [u Hu]. rewrite Hu. symmetry. now apply HF8. }
+  have Payload := Writer sd md stop Id Pd Hmd ltac:(now rewrite Hglobals) ltac:(now rewrite Hglobals)
+      Hbase ltac:(fold len; lia) Hptr Hlength.
+  destruct (payload_finish_reduce str state fr base sd md _ Hi Hmd
+      ltac:(now rewrite Hglobals) ltac:(now rewrite Hglobals) Hbase Hsmall
+      ltac:(change (stop <= mem_length md)%N; lia) Payload)
+    as [sf [mf [Htail [Hmf [Hstr [Hstop [Hwrite [Hff [Hlenf [Ht [HF4' HF8']]]]]]]]]]].
+  rewrite Hsd replace_memory_twice in Hwrite.
   assert (Im : INV (replace_memory sr mf) fr).
   { eapply update_mem_preserves_INV with (m:=m) (m':=mf) (vd:=mf); [exact I|exact Hm|lia|congruence| |reflexivity].
     exists (mem_size m). split; last assumption. unfold mem_size. now rewrite Hlenf Hsize. }
@@ -5440,14 +5478,15 @@ Proof.
   Unshelve. all: assumption.
 Qed.
 
-Lemma string_literal_prepare str hs sr fr base :
+Lemma string_prepare str hs sr fr base len_code :
   let len := Uint63.to_Z (PrimString.length str) in
   let stop := string_end (Z.of_N base) len in
-  let init := [BI_const_num (VAL_int64 (Wasm_int.Int64.repr len)); BI_global_set glob_tmp1] in
+  let init := len_code ++ [BI_global_set glob_tmp1] in
   let align := PrimStrings.aligned_end glob_mem_ptr glob_tmp1 ++ [BI_global_set glob_tmp2] in
   INV sr fr ->
   sglob_val sr (f_inst fr) glob_mem_ptr = Some (VAL_num (VAL_int32 (N_to_i32 base))) ->
   (Z.of_N base < Wasm_int.Int32.modulus)%Z ->
+  reduce_trans (hs,sr,fr,map AI_basic len_code) (hs,sr,fr,[AI_basic (BI_const_num (VAL_int64 (Wasm_int.Int64.repr len)))]) ->
   exists s2, reduce_trans (hs,sr,fr,map AI_basic (init ++ align)) (hs,s2,fr,[]) /\
     INV s2 fr /\
     sglob_val s2 (f_inst fr) glob_mem_ptr = Some (VAL_num (VAL_int32 (N_to_i32 base))) /\
@@ -5457,7 +5496,7 @@ Lemma string_literal_prepare str hs sr fr base :
     (forall val wal, repr_val_LambdaANF_Wasm val sr (f_inst fr) wal ->
                      repr_val_LambdaANF_Wasm val s2 (f_inst fr) wal).
 Proof.
-  intros len stop init align I Hg Hb.
+  intros len stop init align I Hg Hb Hlen_code.
   assert (W : forall s, INV s fr -> forall g, i64_glob g -> global_var_w g s fr).
   { intros s J. do 15 (apply proj2 in J). exact J. }
   assert (ND : forall s, INV s fr -> NoDup (inst_globals (f_inst fr))).
@@ -5473,7 +5512,7 @@ Proof.
   exists s2. split.
   - rewrite map_cat. eapply rt_trans with (y := (hs,s1,fr,map AI_basic align)).
     + apply app_trans with (es := map AI_basic init) (es' := []) (les := map AI_basic align).
-      apply rt_step. now apply r_global_set'.
+      eapply expr_global_set_reduce; [exact Hlen_code|exact Hw1].
     + eapply expr_global_set_reduce; last exact Hw2. apply aligned_end_reduce; try assumption.
       unfold len. apply Uint63.to_Z_bounded.
   - split; first exact J2. split.
@@ -5484,14 +5523,16 @@ Proof.
         split; first congruence. auto.
 Qed.
 
-Lemma string_literal_reduces str hs sr fr base :
-  let code := PrimStrings.string_literal glob_mem_ptr glob_tmp_i32 glob_out_of_mem
-                glob_tmp1 glob_tmp2 max_mem_pages str in
+Lemma allocating_string_reduces str hs sr fr base len_code body :
+  let code := len_code ++ [BI_global_set glob_tmp1] ++ PrimStrings.reserve glob_mem_ptr glob_tmp_i32 glob_out_of_mem
+                glob_tmp1 glob_tmp2 max_mem_pages ++ body ++ PrimStrings.finish glob_mem_ptr glob_tmp2 in
   let preserves := fun s' => forall val wal, repr_val_LambdaANF_Wasm val sr (f_inst fr) wal ->
                              repr_val_LambdaANF_Wasm val s' (f_inst fr) wal in
   INV sr fr ->
   sglob_val sr (f_inst fr) glob_mem_ptr = Some (VAL_num (VAL_int32 (N_to_i32 base))) ->
   (Z.of_N base < Wasm_int.Int32.modulus)%Z ->
+  reduce_trans (hs,sr,fr,map AI_basic len_code) (hs,sr,fr,[AI_basic (BI_const_num (VAL_int64 (Wasm_int.Int64.repr (Uint63.to_Z (PrimString.length str)))))]) ->
+  string_writer str hs fr base body sr ->
   (exists s', reduce_trans (hs,sr,fr,map AI_basic code)
                  (hs,s',fr,[AI_basic (BI_const_num (VAL_int32 (N_to_i32 base)))]) /\
      INV s' fr /\ s_funcs sr = s_funcs s' /\ preserves s' /\
@@ -5501,22 +5542,25 @@ Lemma string_literal_reduces str hs sr fr base :
      s_funcs sr = s_funcs s' /\ preserves s' /\
      sglob_val s' (f_inst fr) glob_out_of_mem = Some (VAL_num (VAL_int32 (N_to_i32 1)))).
 Proof.
-  intros code preserves I Hg Hb.
+  intros code preserves I Hg Hb Hlen_code Writer.
   set (len := Uint63.to_Z (PrimString.length str)).
   set (stop := string_end (Z.of_N base) len).
   set (cap := (Z.of_N max_mem_pages * 65536 - 32)%Z).
-  set (start := [BI_const_num (VAL_int64 (Wasm_int.Int64.repr len)); BI_global_set glob_tmp1] ++
+  set (start := (len_code ++ [BI_global_set glob_tmp1]) ++
                 (PrimStrings.aligned_end glob_mem_ptr glob_tmp1 ++ [BI_global_set glob_tmp2])).
   set (guard := PrimStrings.exceeds_limit glob_tmp2 max_mem_pages ++
                 [BI_if (BT_valtype None) (PrimStrings.abort glob_out_of_mem) []]).
   set (count := PrimStrings.page_count glob_tmp2 ++ [BI_global_set glob_tmp_i32]).
   set (ensure := PrimStrings.ensure_pages glob_tmp_i32 glob_out_of_mem).
   set (tail := PrimStrings.write_descriptor glob_mem_ptr glob_tmp1 ++
-               (PrimStrings.literal_stores glob_mem_ptr 8 (PrimStringAxioms.to_list str) ++
-                PrimStrings.finish glob_mem_ptr glob_tmp2)).
+               (body ++
+                 PrimStrings.finish glob_mem_ptr glob_tmp2)).
+  assert (Ecode : code = (start ++ guard ++ count) ++ (ensure ++ tail)).
+  { unfold code,start,guard,count,ensure,tail,PrimStrings.reserve.
+    repeat rewrite -catA. reflexivity. }
   have Hl := Uint63.to_Z_bounded (PrimString.length str). fold len in Hl.
   have [Hend _] := string_end_spec (Z.of_N base) len. fold stop in Hend.
-  destruct (string_literal_prepare str hs sr fr base I Hg Hb) as [s [Hstart [Is [Hgs [Hls [Hes [Hfs Ps]]]]]]].
+  destruct (string_prepare str hs sr fr base len_code I Hg Hb Hlen_code) as [s [Hstart [Is [Hgs [Hls [Hes [Hfs Ps]]]]]]].
   fold len stop start in Hstart,Hls,Hes.
   assert (Hstop : (0 <= stop < 2^64)%Z).
   { change Wasm_int.Int32.modulus with 4294967296%Z in Hb. change Uint63.wB with (2^63)%Z in Hl. lia. }
@@ -5541,7 +5585,7 @@ Proof.
     have Hm1 := update_global_preserves_memory _ _ _ _ _ Hw. rewrite Hm in Hm1.
     have Hp1 := update_global_get_same _ _ _ _ _ Hw.
     assert (Hprefix : reduce_trans (hs,sr,fr,map AI_basic (start ++ guard ++ count)) (hs,s1,fr,[])).
-    { rewrite !map_cat. eapply rt_trans. apply app_trans. exact Hstart.
+    { rewrite (map_cat AI_basic start (guard ++ count)) (map_cat AI_basic guard count). eapply rt_trans. apply app_trans. exact Hstart.
       eapply rt_trans with (y:=(hs,s,fr,map AI_basic count)).
       - apply app_trans with (es:=map AI_basic guard) (es':=[]) (les:=map AI_basic count). exact Hok.
       - exact Hcount. }
@@ -5553,15 +5597,18 @@ Proof.
       assert (Elen : Z.of_N (Z.to_N len) = len) by lia.
       assert (Es : Z.of_N (Z.to_N (string_end (Z.of_N base) (Z.of_N (Z.to_N len)))) = stop).
       { rewrite Elen. fold stop. lia. }
-      have Htail := string_literal_initialise str hs fr base s2 m2.
+      assert (W2 : string_writer str hs fr base body s2).
+      { intros sd md frontier Id Pd. eapply Writer; first exact Id.
+        intros val wal V. apply Pd,P2,P1,Ps. exact V. }
+      have Htail := string_initialise str hs fr base s2 m2 body.
       fold len in Htail. destruct (Htail ltac:(rewrite Hidx; reflexivity) Hm2
         ltac:(rewrite -Hglobals; exact Hg1) ltac:(rewrite -Hglobals Elen; exact Hlen1)
-        ltac:(rewrite -Hglobals Es; exact Hstop1) Hal I2
+         ltac:(rewrite -Hglobals Es; exact Hstop1) Hal I2 W2
         ltac:(rewrite Es; change cap with 1966079968%Z in Hle; change Wasm_int.Int32.modulus with 4294967296%Z; lia)
         ltac:(rewrite Elen; fold stop; lia))
         as [sf [mf [Hrun [Hv [_ [_ [Ifin [_ [Hff Pf]]]]]]]]].
       exists sf. split.
-      * change (reduce_trans (hs,sr,fr,map AI_basic ((start ++ guard ++ count) ++ (ensure ++ tail)))
+      * rewrite Ecode. change (reduce_trans (hs,sr,fr,map AI_basic ((start ++ guard ++ count) ++ (ensure ++ tail)))
           (hs,sf,fr,[AI_basic (BI_const_num (VAL_int32 (N_to_i32 base)))])).
         rewrite (map_cat AI_basic (start ++ guard ++ count) (ensure ++ tail)) (map_cat AI_basic ensure tail).
         eapply rt_trans; first (apply app_trans; exact Hprefix).
@@ -5573,7 +5620,7 @@ Proof.
     + right. intros k lh.
       destruct (lholed_nested_label2 _ lh [AI_basic BI_return] (map AI_basic tail)) as [k' [lh' E]].
       exists s2,k',lh'. split.
-      * rewrite -E. apply reduce_trans_label.
+      * rewrite -E. apply reduce_trans_label. rewrite Ecode.
         change (reduce_trans (hs,sr,fr,map AI_basic ((start ++ guard ++ count) ++ (ensure ++ tail)))
           (hs,s2,fr,[AI_label 0 [] [AI_label 0 [] [AI_basic BI_return]]] ++ map AI_basic tail)).
         rewrite (map_cat AI_basic (start ++ guard ++ count) (ensure ++ tail)) (map_cat AI_basic ensure tail).
@@ -5587,10 +5634,11 @@ Proof.
     destruct (Habort ltac:(lia) sf Hw) as [Hguard Ho].
     destruct (lholed_nested_label _ lh [AI_basic BI_return] (map AI_basic (count ++ ensure ++ tail))) as [k' [lh' E]].
     exists sf,k',lh'. split.
-    + rewrite -E. apply reduce_trans_label.
+    + rewrite -E. apply reduce_trans_label. rewrite Ecode -(catA start (guard ++ count) (ensure ++ tail))
+        -(catA guard count (ensure ++ tail)).
       change (reduce_trans (hs,sr,fr,map AI_basic (start ++ guard ++ (count ++ ensure ++ tail)))
         (hs,sf,fr,[AI_label 0 [] [AI_basic BI_return]] ++ map AI_basic (count ++ ensure ++ tail))).
-      rewrite !map_cat. eapply rt_trans; first (apply app_trans; exact Hstart).
+      rewrite (map_cat AI_basic start _) (map_cat AI_basic guard _). eapply rt_trans; first (apply app_trans; exact Hstart).
       apply app_trans with (es:=map AI_basic guard). exact Hguard.
     + split; first congruence. split; last exact Ho. unfold preserves. auto.
 Qed.
@@ -5938,7 +5986,17 @@ Proof with eauto.
       have J := Hinv. destruct J as [_ [_ [_ [Hw [_ [Hmut _]]]]]].
       destruct (i32_glob_implies_i32_val _ _ _ gmp_i32_glob Hw Hmut) as [g Hget].
       destruct (i32_exists_N g) as [base [-> Hb]].
-      destruct (string_literal_reduces str state sr fr base Hinv Hget ltac:(lia))
+      set (writer := PrimStrings.literal_stores glob_mem_ptr 8 (PrimStringAxioms.to_list str)).
+      assert (W : string_writer str state fr base writer sr).
+      { unfold string_writer. intros s m stop Is Ps Hm Hhp Hlen B [Hfront Hroom] Hptr Hlength.
+        have J := Is. destruct J as [_ [_ [_ [_ [_ [_ [[Hidx _] _]]]]]]].
+        destruct (literal_payload_related str state fr base s m stop ltac:(rewrite Hidx; reflexivity)
+          Hm Hhp B Hfront Hroom Hptr Hlength)
+          as [sp [mp [Hr [Hm' [Hs [-> [_ [_ [Hsz [Ht Hframe]]]]]]]]]].
+        exists mp. auto 8. }
+      destruct (allocating_string_reduces str state sr fr base
+        [BI_const_num (VAL_int64 (Wasm_int.Int64.repr (Uint63.to_Z (PrimString.length str))))] writer
+        Hinv Hget ltac:(lia) ltac:(apply rt_refl) W)
         as [[ss [Hrun [Is [Hfs [Pres Hval]]]]] | Hoom].
       - set (w := VAL_num (VAL_int32 (N_to_i32 base))).
         set (ff := Build_frame (set_nth w (f_locs fr) (N.to_nat x') w) (f_inst fr)).

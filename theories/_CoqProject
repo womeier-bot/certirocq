@@ -111,6 +111,8 @@ CodegenWasm/LambdaANF_to_Wasm_utils.v
 CodegenWasm/LambdaANF_to_Wasm_correct.v
 CodegenWasm/LambdaANF_to_Wasm_primints_correct.v
 CodegenWasm/LambdaANF_to_Wasm_primops_correct.v
+CodegenWasm/LambdaANF_to_Wasm_stringops_correct.v
+CodegenWasm/LambdaANF_to_Wasm_compare_correct.v
 CodegenWasm/LambdaANF_to_Wasm_typing.v
 CodegenWasm/LambdaANF_to_Wasm_instantiation.v
 CodegenWasm/toplevel.v

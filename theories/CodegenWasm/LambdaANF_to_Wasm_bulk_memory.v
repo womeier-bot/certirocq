@@ -267,6 +267,7 @@ Lemma cat_payload_reduce hs sr fr m base ax ay frontier x y stop :
   exists m1 m',
     reduce_trans (hs,sr,fr,copy_code (base+8) (ax+8) lx) (hs,replace_memory sr m1,fr,[]) /\
     reduce_trans (hs,replace_memory sr m1,fr,copy_code (base+8+lx) (ay+8) (len-lx)) (hs,replace_memory sr m',fr,[]) /\
+    (forall a, a+4 <= base -> load_i32 m1 a = load_i32 m a) /\
     mem_length m' = mem_length m /\ meminst_type m' = meminst_type m /\
     string_in_memory result m' base stop /\
     (forall a, a+4 <= base -> load_i32 m' a = load_i32 m a) /\
@@ -291,6 +292,7 @@ Proof.
     ltac:(rewrite N2Nat.id; lia) ltac:(rewrite N2Nat.id; lia) ltac:(lia))
     as [m' [Hr2 [Hs2 [Ht2 [Hbytes2 Hframe2]]]]]. rewrite !N2Nat.id in Hr2,Hbytes2,Hframe2.
   rewrite replace_memory_twice in Hr2. exists m1,m'. split; [exact Hr1|]. split; [exact Hr2|].
+  split; [intros a Ha; apply load_i32_bytes_frame; [exact Hs1|intros; apply Hframe1; left; lia]|].
   split; [congruence|]. split; [congruence|]. apply bulk_payload_related; fold len; try assumption; try congruence.
   - intros a Ha. rewrite Hframe2,Hframe1; [reflexivity|left; lia|left; lia].
   - intros i Bi. pose proof (Uint63.to_Z_bounded i).

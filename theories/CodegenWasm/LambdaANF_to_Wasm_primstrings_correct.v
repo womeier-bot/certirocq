@@ -816,7 +816,14 @@ Proof.
       constructor. apply rs_convert_success; [reflexivity|reflexivity|exact Hwrap]. }
     apply rt_step. now apply r_global_set'.
 Qed.
-Lemma literal_after_reserve_reduce str state fr base sr m :
+Definition payload_effect str state fr base sr m stop code :=
+  exists m', reduce_trans (state,sr,fr,map AI_basic code) (state,replace_memory sr m',fr,[]) /\
+    smem (replace_memory sr m') (f_inst fr) = Some m' /\ string_in_memory str m' base stop /\
+    mem_length m' = mem_length m /\ meminst_type m' = meminst_type m /\
+    (forall a, a+4 <= base -> load_i32 m' a = load_i32 m a) /\
+    (forall a, a+8 <= base -> load_i64 m' a = load_i64 m a).
+
+Lemma payload_finish_reduce str state fr base sr m code :
   let len := Z.to_N (Uint63.to_Z (PrimString.length str)) in
   let stop := Z.to_N (string_end (Z.of_N base) (Z.of_N len)) in
   lookup_N (inst_mems (f_inst fr)) 0 = Some 0 ->
@@ -826,12 +833,10 @@ Lemma literal_after_reserve_reduce str state fr base sr m :
     Some (VAL_num (VAL_int64 (Wasm_int.Int64.repr (Z.of_N stop)))) ->
   (Z.of_N base < Wasm_int.Int32.modulus)%Z ->
   (Z.of_N stop < Wasm_int.Int32.modulus)%Z -> stop <= mem_length m ->
-  load_i32 m base = Some (VAL_int32 (N_to_i32 (base+8))) ->
-  load_i32 m (base+4) = Some (VAL_int32 (N_to_i32 len)) ->
+  payload_effect str state fr base sr m stop code ->
   exists sr' m',
     reduce_trans (state, sr, fr, map AI_basic
-      (PrimStrings.literal_stores glob_mem_ptr 8 (PrimStringAxioms.to_list str) ++
-       PrimStrings.finish glob_mem_ptr glob_tmp2))
+      (code ++ PrimStrings.finish glob_mem_ptr glob_tmp2))
       (state, sr', fr, [AI_basic (BI_const_num (VAL_int32 (N_to_i32 base)))]) /\
     smem sr' (f_inst fr) = Some m' /\ string_in_memory str m' base stop /\
     sglob_val sr' (f_inst fr) glob_mem_ptr = Some (VAL_num (VAL_int32 (N_to_i32 stop))) /\
@@ -840,11 +845,10 @@ Lemma literal_after_reserve_reduce str state fr base sr m :
     (forall a, a+4 <= base -> load_i32 m' a = load_i32 m a) /\
     (forall a, a+8 <= base -> load_i64 m' a = load_i64 m a).
 Proof.
-  intros len stop Hidx Hmem Hhp Hend Hb Hstop Hroom Hptr Hlength.
-  pose proof (string_end_spec (Z.of_N base) (Z.of_N len)) as [Hbounds Halign].
-  assert (Hfront : base + 8 + len <= stop) by (unfold stop; lia).
-  destruct (literal_payload_related str state fr base sr m stop Hidx Hmem Hhp Hb
-    Hfront Hroom Hptr Hlength) as [s [m' [Hrun [Hm [Hstr [Hrep [Hg [Hfs [Hsize [Ht Hframe]]]]]]]]]].
+  intros len stop Hidx Hmem Hhp Hend Hb Hstop Hroom [m' [Hrun [Hm [Hstr [Hsize [Ht Hframe]]]]]].
+  set (s := replace_memory sr m') in *.
+  assert (Hg : s_globals s = s_globals sr) by reflexivity.
+  assert (Hfs : s_funcs s = s_funcs sr) by reflexivity.
   assert (Hglobs : forall i, sglob_val s (f_inst fr) i = sglob_val sr (f_inst fr) i).
   { intros. unfold sglob_val, sglob, sglob_ind. now rewrite Hg. }
   assert (Hwrite : exists s', supdate_glob s (f_inst fr) glob_mem_ptr
@@ -863,7 +867,7 @@ Proof.
     rewrite <- (update_global_preserves_funcs _ _ _ _ _ Hwrite).
     split; [exact Hm|]. split; [exact Hstr|]. split.
     + eapply update_global_get_same. exact Hwrite.
-    + rewrite <- Hrep. auto.
+    + auto.
 Qed.
 (** Lift a linear-memory write to the module's unique memory. *)
 Lemma lift_store32 sr inst m m' base off v :
