@@ -345,6 +345,8 @@ List_extra :: plugin
 Binary_format_printer :: plugin
 LambdaANF_to_Wasm_restrictions :: plugin
 LambdaANF_to_Wasm_primints :: plugin
+LambdaANF_to_Wasm_primfloats :: plugin
+LambdaANF_to_Wasm_primstrings :: plugin
 LambdaANF_to_Wasm :: plugin
 Toplevel1 :: plugin
 Glue_utils

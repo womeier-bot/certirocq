@@ -97,10 +97,20 @@ Codegen/toplevel.v
 # CodegenWasm
 CodegenWasm/LambdaANF_to_Wasm_restrictions.v
 CodegenWasm/LambdaANF_to_Wasm_primints.v
+CodegenWasm/LambdaANF_to_Wasm_primfloats.v
+CodegenWasm/LambdaANF_to_Wasm_primfloats_correct.v
+CodegenWasm/LambdaANF_to_Wasm_primstrings.v
 CodegenWasm/LambdaANF_to_Wasm.v
+CodegenWasm/LambdaANF_to_Wasm_prims_spec.v
+CodegenWasm/LambdaANF_to_Wasm_primstrings_correct.v
+CodegenWasm/LambdaANF_to_Wasm_bulk_memory.v
+CodegenWasm/LambdaANF_to_Wasm_float_expr.v
+CodegenWasm/LambdaANF_to_Wasm_float_add.v
+CodegenWasm/LambdaANF_to_Wasm_float_fields.v
 CodegenWasm/LambdaANF_to_Wasm_utils.v
 CodegenWasm/LambdaANF_to_Wasm_correct.v
 CodegenWasm/LambdaANF_to_Wasm_primints_correct.v
+CodegenWasm/LambdaANF_to_Wasm_primops_correct.v
 CodegenWasm/LambdaANF_to_Wasm_typing.v
 CodegenWasm/LambdaANF_to_Wasm_instantiation.v
 CodegenWasm/toplevel.v
