@@ -78,9 +78,9 @@ Definition get x i := box (load_local_i64 i ++ len x ++
 Definition make n ch := min64 (load_local_i64 n) maxlen ++ [put] ++ reserve ++ dest ++
   load_local_i64 ch ++ [narrow; tmp; narrow; BI_memory_fill] ++ finish.
 Definition sub x off n :=
-  min64 (len x) (load_local_i64 off) ++ [BI_global_set glob_tmp3] ++
-  min64 (len x ++ [BI_global_get glob_tmp3; bin64 BOI_sub]) (load_local_i64 n) ++
-  [put] ++ reserve ++ dest ++ offset x ++ [tmp; narrow; BI_memory_copy] ++ finish.
+  let skip := min64 (len x) (load_local_i64 off) in
+  min64 (len x ++ skip ++ [bin64 BOI_sub]) (load_local_i64 n) ++
+  [put] ++ reserve ++ dest ++ data x ++ skip ++ [narrow; bin32 BOI_add; tmp; narrow; BI_memory_copy] ++ finish.
 Definition cat x y :=
   min64 (len x ++ len y ++ [bin64 BOI_add]) maxlen ++ [put] ++ reserve ++
   dest ++ data x ++ len x ++ [narrow; BI_memory_copy] ++
