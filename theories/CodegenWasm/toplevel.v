@@ -4,6 +4,7 @@ From Stdlib Require Import ZArith List.
 Require Import Common.Common Common.compM Common.Pipeline_utils.
 Require Import LambdaANF.cps_show CodegenWasm.LambdaANF_to_Wasm.
 Require Import LambdaANF.term.
+From CertiRocq.CodegenWasm Require Import constructor_checks.
 
 Require Import ExtLib.Structures.Monad.
 Import MonadNotation.
@@ -23,6 +24,8 @@ Definition LambdaANF_to_Wasm_Wrapper (prims : list (primitive * positive)) (args
   let '(_, pr_env, cenv, ctag, itag, nenv, fenv, _, prog) := t in
   let nenv' := add_prim_names prims nenv in
   let prog' := ensure_top_level_Efun prog in
+  if negb (arities_ok cenv prog') then (Err "Inconsistent constructor arity", "") else
+  if negb (ordinals_ok cenv) then (Err "Duplicate constructor ordinal", "") else
   match LambdaANF_to_Wasm nenv' cenv pr_env prog' with
   | Ret res => let '(module, _, _) := res in (Ret module, "")
   | Err err => (Err err, "")
