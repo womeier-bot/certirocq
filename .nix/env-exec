@@ -55,6 +55,7 @@ if [[ $# -eq 0 ]]; then
 fi
 
 if [[ ! -f "$env_file" || "$root/shell.nix" -nt "$env_file" \
+      || "$root/metarocq-rev" -nt "$env_file" \
       || "$root/.nix/config.nix" -nt "$env_file" ]]; then
   update_env
 fi

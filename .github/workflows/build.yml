@@ -28,10 +28,10 @@ jobs:
             startGroup "fix permission issues"
               sudo chown -R 1000:1000 .
             endGroup
-            startGroup "Pin the MetaRocq 9.1 branch"
+            startGroup "Pin the recorded MetaRocq commit"
               # CertiRocq depends on this unreleased version of MetaRocq.
               opam pin add --yes --no-action \
-                'git+https://github.com/MetaRocq/metarocq.git#9.1'
+                "git+https://github.com/MetaRocq/metarocq.git#$(cat metarocq-rev)"
             endGroup
           before_script: |
             startGroup "Install more dependencies"

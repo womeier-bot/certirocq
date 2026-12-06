@@ -34,10 +34,12 @@ Whenever you open a new terminal, run
 ## 3. Pin MetaRocq
 
 CertiRocq currently depends on a version of MetaRocq that has not been
-released yet. Pin MetaRocq to its `9.1` branch:
+released yet. Pin the packages together at the recorded revision of MetaRocq's
+`9.1` branch. In this version the erasure and safechecker packages include
+their OCaml plugins.
 
 ```console
-$ opam pin add --no-action -y git+https://github.com/MetaRocq/metarocq.git#9.1
+$ opam pin add --no-action -y "git+https://github.com/MetaRocq/metarocq.git#$(cat metarocq-rev)"
 ```
 
 ## 4. Install the dependencies

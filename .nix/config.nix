@@ -32,10 +32,10 @@
       # without them).
       equations.job = false;
       equations.override.version = "1.3.1+9.1";
-      # MetaRocq's 9.1 branch, built with dune by its overlay in
-      # .nix/coq-overlays/metarocq (a copy of that branch's).
+      # Use the same immutable MetaRocq revision as the opam build.
       metarocq.job = false;
-      metarocq.override.version = "9.1";
+      metarocq.override.version =
+        builtins.head (builtins.match "([0-9a-f]{40})\n?" (builtins.readFile ../metarocq-rev));
       # One job per MetaRocq package that CertiRocq uses, which builds (and
       # caches) the packages they depend on.
       metarocq-erasure.job = true;
