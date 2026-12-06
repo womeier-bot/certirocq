@@ -92,3 +92,48 @@ Proof.
     (if e =? 1022 then Z.pos p else 0)).
   destruct (Z.eqb_spec (e-1075) (-53)), (Z.eqb_spec e 1022); cbn; lia.
 Qed.
+
+(** The two components computed by frexp, before boxing the product.  In
+    particular the exponent of an exceptional input is *zero*, not the bias. *)
+Lemma frshiftexp_fields f w mant exp :
+  represents_primfloat f w -> PrimFloat.frshiftexp f = (mant, exp) ->
+  (FloatOps.Prim2SF mant, Uint63.to_Z exp) =
+  let e := exponent64 w in let m := fraction64 w in let s := negative64 w in
+  if e =? 2047 then (FloatOps.Prim2SF f, 0)
+  else if e =? 0 then
+    match m with
+    | Zpos p =>
+      let d := Z.pos (SpecFloat.digits2_pos p) in
+      (SpecFloat.S754_finite s (Pos.iter xO p (Z.to_pos (53-d))) (-53), 1027+d)
+    | _ => (FloatOps.Prim2SF f, 0)
+    end
+  else match m + 2^52 with
+       | Zpos p => (SpecFloat.S754_finite s p (-53), e+1079)
+       | _ => (FloatOps.Prim2SF f, 0)
+       end.
+Proof.
+  intros R Hpair. pose proof (FloatAxioms.frshiftexp_spec f) as H.
+  rewrite Hpair in H. cbv zeta in H |- *.
+  rewrite (fields_to_spec _ _ R) in H |- *. cbv zeta in H |- *.
+  change FloatOps.shift with 2101 in H. change FloatOps.prec with 53 in H.
+  change FloatOps.emax with 1024 in H.
+  assert (Bm : 0 <= fraction64 w < 2^52) by (apply Z.mod_pos_bound; lia).
+  destruct (exponent64 w =? 0) eqn:E, (exponent64 w =? 2047) eqn:T;
+    try (apply Z.eqb_eq in E; apply Z.eqb_eq in T; lia).
+  - destruct (fraction64 w) as [|p|p] eqn:M; try lia.
+    + cbn [SpecFloat.SFfrexp] in H. injection H as -> Hz. f_equal; lia.
+    + pose proof (digits2_bounds p) as B.
+      assert (D : (53 <=? Z.pos (SpecFloat.digits2_pos p)) = false).
+      { apply Z.leb_gt. destruct (Z_lt_ge_dec (Z.pos (SpecFloat.digits2_pos p)) 53); auto.
+        assert (2^52 <= 2^(Z.pos (SpecFloat.digits2_pos p)-1)) by (apply Z.pow_le_mono_r; lia). lia. }
+      cbn [SpecFloat.SFfrexp] in H. rewrite D in H. injection H as -> Hz.
+      change (Uint63.to_Z exp - 2101 = -1074+53-(53-Z.pos (SpecFloat.digits2_pos p))) in Hz.
+      f_equal; lia.
+  - destruct (fraction64 w); cbn [SpecFloat.SFfrexp] in H; injection H as -> Hz; f_equal; lia.
+  - destruct (fraction64 w + 2^52) as [|p|p] eqn:M; try lia.
+    pose proof (digits2_bounds p) as B.
+    assert (D : (53 <=? Z.pos (SpecFloat.digits2_pos p)) = true).
+    { apply Z.leb_le. destruct (Z_lt_ge_dec (Z.pos (SpecFloat.digits2_pos p)) 53); try lia.
+      assert (2^(Z.pos (SpecFloat.digits2_pos p)) <= 2^52) by (apply Z.pow_le_mono_r; lia). lia. }
+    cbn [SpecFloat.SFfrexp] in H. rewrite D in H. injection H as -> Hz. f_equal; lia.
+Qed.
