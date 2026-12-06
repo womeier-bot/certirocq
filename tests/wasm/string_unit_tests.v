@@ -3,6 +3,7 @@ From CertiRocq.Plugin Require Import CertiRocq.
 From Stdlib Require Import PrimString Uint63.
 
 Open Scope pstring_scope.
+Open Scope uint63_scope.
 Definition joined := PrimString.cat "" "abc".
 Definition slice := PrimString.sub (PrimString.cat "ab" "cd") 1 2.
 Definition empty_slice := PrimString.sub "abc" 9223372036854775807 1.
