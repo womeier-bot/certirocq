@@ -12,6 +12,7 @@ From CertiRocq Require Import LambdaANF.term LambdaANF.eval
   CodegenWasm.LambdaANF_to_Wasm_primfloats_correct CodegenWasm.LambdaANF_to_Wasm_primstrings_correct
   CodegenWasm.LambdaANF_to_Wasm_float_expr CodegenWasm.LambdaANF_to_Wasm_float_add.
 From CertiRocq Require Import CodegenWasm.LambdaANF_to_Wasm_float_fields.
+From CertiRocq Require Import CodegenWasm.LambdaANF_to_Wasm_float_neighbours.
 From MetaRocq Require Import Common.Kernames.
 Import ssreflect seq ListNotations.
 
@@ -698,15 +699,14 @@ Proof.
   eapply (boxed_uint63_result hs s f m hp (string_get_code x i)); try eassumption.
   have Space := M m hp Hm Hg ltac:(lia). eapply string_get_expr; try eassumption; lia.
 Qed.
-Lemma raw_float_load hs s f m hp x a :
+Lemma raw_word_load hs s f m x ad w :
   smem s (f_inst f) = Some m ->
-  sglob_val s (f_inst f) glob_mem_ptr = Some (VAL_num (VAL_int32 (N_to_i32 hp))) ->
-  (Z.of_N hp < Wasm_int.Int32.modulus)%Z -> local_arg s f (FV a) x ->
-  exists w, represents_primfloat a w /\
-    reduce_trans (hs,s,f,map AI_basic (load_local_i64 x)) (hs,s,f,[AI_basic (BI_const_num (VAL_int64 w))]).
+  lookup_N (f_locs f) x = Some (VAL_num (VAL_int32 (N_to_i32 ad))) ->
+  (Z.of_N ad < Wasm_int.Int32.modulus)%Z ->
+  load_i64 m ad = Some (VAL_int64 w) ->
+  reduce_trans (hs,s,f,map AI_basic (load_local_i64 x)) (hs,s,f,[AI_basic (BI_const_num (VAL_int64 w))]).
 Proof.
-  intros Hm Hg Hb Harg. destruct (float_local_inv _ _ _ _ _ _ Hm Hg Hb Harg)
-    as [ad [w [Hi [B [Hw R]]]]]. exists w. split; first exact R.
+  intros Hm Hi B Hw.
   unfold load_i64 in Hw. destruct (load m ad 0%N 8) as [bs|] eqn:E; try discriminate.
   eapply rt_trans with (y:=(hs,s,f,[AI_basic (BI_const_num (VAL_int32 (N_to_i32 ad)));
     AI_basic (BI_load T_i64 None {|memarg_offset:=0%N; memarg_align:=2%N|})])).
@@ -721,6 +721,15 @@ Qed.
 Local Notation run hs s f code v :=
   (reduce_trans (hs,s,f,map AI_basic code) (hs,s,f,[AI_basic (BI_const_num v)])).
 Local Notation word z := (VAL_int64 (Wasm_int.Int64.repr z)).
+Lemma raw_float_load hs s f m hp x a :
+  smem s (f_inst f) = Some m ->
+  sglob_val s (f_inst f) glob_mem_ptr = Some (VAL_num (VAL_int32 (N_to_i32 hp))) ->
+  (Z.of_N hp < Wasm_int.Int32.modulus)%Z -> local_arg s f (FV a) x ->
+  exists w, represents_primfloat a w /\ run hs s f (load_local_i64 x) (VAL_int64 w).
+Proof.
+  intros Hm Hg Hb Harg. destruct (float_local_inv _ _ _ _ _ _ Hm Hg Hb Harg)
+    as [ad [w [Hi [B [Hw R]]]]]. exists w. split; first exact R. eapply raw_word_load; eassumption.
+Qed.
 Lemma float_fields_run hs s f x w :
   run hs s f (load_local_i64 x) (VAL_int64 w) ->
   run hs s f (f64_exponent_field x) (word (exponent64 w)) /\
@@ -916,5 +925,95 @@ Proof.
            ++ replace (4+(4+(hp+16)))%N with (hp+24)%N by lia. exact P2.
            ++ eapply Rprim_v with (gmp:=(hp+28)%N) (m:=mf); eauto; try lia. exists (k+4)%N; lia.
            ++ apply Rnil_l.
+Qed.
+Lemma f64_rel_code hs s f ca cb a b op :
+  run hs s f ca (VAL_float64 a) -> run hs s f cb (VAL_float64 b) ->
+  run hs s f (ca ++ cb ++ [BI_relop T_f64 (Relop_f op)])
+    (VAL_int32 (wasm_bool (app_relop_f f64m op a b))).
+Proof.
+  intros Ra Rb. rewrite !map_cat. eapply rt_trans. apply app_trans. exact Ra.
+  set (va := AI_basic (BI_const_num (VAL_float64 a))).
+  set (vb := AI_basic (BI_const_num (VAL_float64 b))).
+  set (rel := AI_basic (BI_relop T_f64 (Relop_f op))).
+  eapply rt_trans with (y:=(hs,s,f,[va;vb;rel])).
+  - apply app_trans_const with (lconst:=[va]) (es:=map AI_basic cb ++ [rel])
+        (es':=[vb;rel]); first reflexivity.
+    apply app_trans with (es:=map AI_basic cb) (es':=[vb]) (les:=[rel]); exact Rb.
+  - apply rt_step. constructor. apply rs_relop; reflexivity.
+Qed.
+
+Lemma neighbour_box hs s f m hp x w up budget :
+  INV fenv s f -> smem s (f_inst f) = Some m ->
+  sglob_val s (f_inst f) glob_mem_ptr = Some (VAL_num (VAL_int32 (N_to_i32 hp))) ->
+  (Z.of_N hp < Wasm_int.Int32.modulus)%Z ->
+  min_available_memory s (f_inst f) (52+budget)%N ->
+  run hs s f (load_local_i64 x) (VAL_int64 w) ->
+  run hs s f (load_local_f64 x) (VAL_float64 (Bits.b64_of_bits (Wasm_int.Int64.unsigned w))) ->
+  forall result, represents_primfloat result (neighbour_word up w) ->
+  expr_result hs s f ((if up then primfloat_next_up_instrs else primfloat_next_down_instrs) glob_mem_ptr x)
+    (FV result) budget.
+Proof.
+  intros I Mem Ptr B M Ri Rf result Rep.
+  set (u := Wasm_int.Int64.unsigned w) in *.
+  set (fval := Bits.b64_of_bits u) in *.
+  set (inf := if up then f64_pos_inf_bits else f64_neg_inf_bits).
+  set (tiny := if up then f64_min_subn_bits else f64_neg_min_subn_bits).
+  set (p := if up then BOI_add else BOI_sub).
+  set (n := if up then BOI_sub else BOI_add).
+  set (choose := fun t a b => t ++ [BI_if (BT_valtype (Some (T_num T_i64))) a b]).
+  set (body := choose (f64_is_nan x) (load_local_i64 x)
+    (choose (f64_bits_eq x inf) (load_local_i64 x)
+    (choose (f64_is_zero x) [BI_const_num (word tiny)]
+    (choose (f64_is_negative x) (f64_bits_step x n) (f64_bits_step x p))))).
+  have Bu : (0 <= u < 2^64)%Z by apply Wasm_int.Int64.unsigned_range.
+  have R : run hs s f body (VAL_int64 (neighbour_word up w)).
+  { unfold body,neighbour_word. fold u fval inf tiny.
+    apply i64_if_expr with (c:=app_relop_f f64m ROF_ne fval fval).
+    - now apply f64_rel_code.
+    - destruct (app_relop_f f64m ROF_ne fval fval); first exact Ri.
+      apply i64_if_expr with (c:=(u =? inf)%Z).
+      + apply word_eq_const; [exact Bu|by destruct up|]. now rewrite Wasm_int.Int64.repr_unsigned.
+      + destruct (u =? inf)%Z; first exact Ri.
+        apply i64_if_expr with (c:=app_relop_f f64m ROF_eq fval (Bits.b64_of_bits 0)).
+        * apply f64_rel_code; first exact Rf. apply rt_step. constructor. apply rs_convert_success; reflexivity.
+        * destruct (app_relop_f f64m ROF_eq fval (Bits.b64_of_bits 0)); first apply rt_refl.
+          apply i64_if_expr with (c:=negative64 w); first now apply negative64_run.
+          destruct (negative64 w),up; unfold f64_bits_step,n,p;
+            eapply (eval_bin_code hs s f (load_local_i64 x) [BI_const_num (word 1)] T_i64
+                _ (VAL_int64 w) (word 1)); try reflexivity; try apply rt_refl; exact Ri. }
+  have J := I. destruct J as [_ [_ [_ [_ [_ [_ [[Hidx _] _]]]]]]].
+  have Space := M m hp Mem Ptr ltac:(lia).
+  set (z := VAL_int64 (neighbour_word up w)) in *.
+  destruct (box_eight_bytes hs s f m hp body z T_i64 Logic.eq_refl Logic.eq_refl
+    ltac:(rewrite Hidx; reflexivity) Mem Ptr B ltac:(lia) R)
+    as [mf [sf [Hw [Hu [Hr Hm']]]]].
+  destruct (box_preserves_inv s f m sf mf hp budget (serialise_num z) Logic.eq_refl
+    I Mem Ptr B M Hw Hu Hm') as [If [Ma [Fs [Bs [Al P]]]]].
+  exists sf,(Val_ptr hp). split; first (destruct up; exact Hr).
+  split; first exact If. split; first exact Fs. split; first exact Ma. split; first exact P.
+  eapply Rfloat_v with (gmp:=(hp+8)%N) (m:=mf);
+    [eapply update_global_get_same; exact Hu|lia|lia|exact Al|exact Hm'|].
+  exists (neighbour_word up w). split; last exact Rep.
+  rewrite (store_load_i64 _ _ _ (serialise_num z) Logic.eq_refl Hw).
+  f_equal. apply deserialise_serialise. reflexivity.
+Qed.
+Lemma float_neighbour_reduces pfs (up : bool) :
+  prim_funs_env_wellformed cenv penv pfs ->
+  operation_reduces cenv fenv penv pfs (WFloat (if up then PrimFloatnext_up else PrimFloatnext_down)).
+Proof.
+  intros [_ W]. apply fixed_size_op_reduces; first reflexivity.
+  intros hs s f m hp xs vs v code budget I Hm Hg Hb M A Hemit
+    [p [fn [name [str [b [arity [Hfn [Hprim [Hop Hv]]]]]]]]].
+  have S := W _ _ _ _ _ _ Hprim Hop Hfn Hv. clear W Hop Hfn Hv Hprim.
+  destruct up; destruct xs as [|x [|y [|z tl]]]; try discriminate; injection Hemit as <-;
+    repeat match goal with H : List.Forall2 _ _ _ |- _ => inversion H; subst; clear H end;
+    cbn in S; repeat match type of S with context [match ?u with _ => _ end] =>
+      is_var u; destruct u; cbn in S; try contradiction end; subst v;
+    split; try (intros; apply subval_or_eq_fun_not_prim; discriminate).
+  all: match goal with L : local_arg _ _ (FV ?a) _ |- _ =>
+    destruct (float_local_inv _ _ _ _ _ _ Hm Hg Hb L) as [ad [w [Hi [B [Hw R]]]]] end.
+  all: first [apply (neighbour_box hs s f m hp x w true budget)|apply (neighbour_box hs s f m hp x w false budget)];
+    try assumption; [eapply raw_word_load; eassumption | eapply float_operand_reduce; eassumption |
+      first [exact (neighbour_word_correct true _ _ R)|exact (neighbour_word_correct false _ _ R)]].
 Qed.
 End Simulation.
