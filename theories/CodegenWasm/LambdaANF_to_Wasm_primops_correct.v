@@ -871,4 +871,50 @@ Proof.
   - intros r ds fv Hsub. destruct (rt_then_t_or_eq _ _ _ _ Hsub) as [E|Ht]; first discriminate.
     destruct (subval_v_constr _ _ _ Ht) as [u [Hu Hin]]. inversion Hin.
 Qed.
+(** [frshiftexp] stores the raw significand and the uint63 exponent in
+    separate boxes, then constructs a pair of pointers to those boxes. *)
+Lemma frshiftexp_product_result hs s f m hp budget mant exp w v :
+  INV fenv s f -> smem s (f_inst f) = Some m ->
+  sglob_val s (f_inst f) glob_mem_ptr = Some (VAL_num (VAL_int32 (N_to_i32 hp))) ->
+  (Z.of_N hp < Wasm_int.Int32.modulus)%Z ->
+  min_available_memory s (f_inst f) (52+budget)%N ->
+  represents_primfloat mant w ->
+  sglob_val s (f_inst f) glob_tmp1 = Some (VAL_num (VAL_int64 w)) ->
+  sglob_val s (f_inst f) glob_tmp2 = Some (VAL_num (word (Uint63.to_Z exp))) ->
+  ctor_result cenv pair_ord [FV mant; Vprim (existT _ AstCommon.primInt exp)] v ->
+  expr_result hs s f (make_product glob_mem_ptr glob_tmp1 glob_tmp2) v budget.
+Proof.
+  intros I Hm Hg Hb M R Hw He [tag [-> [Ho Ha]]].
+  have Sp := M _ _ Hm Hg ltac:(lia).
+  have J := I. destruct J as [_ [_ [_ [_ [_ [_ [Lin [_ [_ [_ [_ [_ [_ [Al _]]]]]]]]]]]]]].
+  destruct Lin as [_ [mm [Hmm [sz [Hsz [_ Bound]]]]]]. assert (mm = m) by congruence. subst mm sz.
+  have B := mem_length_upper_bound _ Bound.
+  change ((max_mem_pages+1)*page_size)%N with 1966145536%N in B.
+  have L : (Z.of_N hp+52 <= Z.of_N (mem_length m) < Wasm_int.Int32.modulus)%Z
+    by (change Wasm_int.Int32.modulus with 4294967296%Z; lia).
+  have [k Ek] := Al hp m Hm Hg ltac:(lia).
+  have Ew := Wasm_int.Int64.repr_unsigned w.
+  destruct (make_product_reduce cenv fenv penv glob_tmp1 glob_tmp2 hs s f m hp
+    (Wasm_int.Int64.unsigned w) (Uint63.to_Z exp) ltac:(cbn; tauto) ltac:(cbn; tauto)
+    I Hm Hg L ltac:(now rewrite Ew) He)
+    as [sf [mf [Run [If [Mem [Ptr [W [N [Ord [P1 [P2 [F4 [F8 [Fs Len]]]]]]]]]]]]]].
+  rewrite Ew in W.
+  exists sf,(Val_ptr (hp+16)%N). split; first exact Run. split; first exact If. split; first exact Fs.
+  split.
+  - intros mm a Hmem Hptr Ba. rewrite Mem in Hmem. injection Hmem as <-.
+    rewrite Ptr in Hptr. injection Hptr as E. rewrite !Wasm_int.Int32.Z_mod_modulus_id in E; lia.
+  - split.
+    + intros u z Hu. eapply val_relation_depends_on_mem_smaller_than_gmp_and_funcs with
+        (m:=m) (m':=mf) (gmp:=hp) (gmp':=(hp+28)%N); eauto; lia.
+    + eapply Rconstr_boxed_v with (v:=N_to_i32 pair_ord) (gmp:=(hp+28)%N) (m:=mf)
+        (arity:=2) (ord:=pair_ord); try eassumption; try reflexivity; try lia.
+      * exists (k+8)%N; lia.
+      * eapply Rcons_l with (wal:=Val_ptr hp) (m:=mf) (gmp:=(hp+28)%N); try eassumption; try lia.
+        -- replace (4+(hp+16))%N with (hp+20)%N by lia. exact P1.
+        -- eapply Rfloat_v with (gmp:=(hp+28)%N) (m:=mf); eauto; lia.
+        -- eapply Rcons_l with (wal:=Val_ptr (hp+8)%N) (m:=mf) (gmp:=(hp+28)%N); try eassumption; try lia.
+           ++ replace (4+(4+(hp+16)))%N with (hp+24)%N by lia. exact P2.
+           ++ eapply Rprim_v with (gmp:=(hp+28)%N) (m:=mf); eauto; try lia. exists (k+4)%N; lia.
+           ++ apply Rnil_l.
+Qed.
 End Simulation.
