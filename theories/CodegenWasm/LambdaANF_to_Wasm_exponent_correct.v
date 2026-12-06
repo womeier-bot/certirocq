@@ -139,7 +139,7 @@ Proof.
   rewrite -Z.land_ones in L; last lia. rewrite -Z.land_assoc in L.
   change (Z.land f64_sign_mant_mask (Z.ones 64)) with f64_sign_mant_mask in L. lia.
 Qed.
-Local Transparent Floats.Float.to_bits.
+Local Transparent Floats.Float.to_bits Floats.Float.of_bits.
 Lemma reinterpret_to_word hs s f c x :
   run hs s f c (VAL_float64 x) ->
   run hs s f (c++[BI_cvtop T_i64 CVO_reinterpret T_f64 None]) (word (Bits.bits_of_b64 x)).
@@ -246,5 +246,177 @@ Proof.
   - destruct S as [tag [-> _]]. intros r ds fv Hsub. destruct (rt_then_t_or_eq _ _ _ _ Hsub) as [E|Ht]; first discriminate.
     destruct (subval_v_constr _ _ _ Ht) as [u [Hu Hin]]. cbn in Hin.
     destruct Hin as [<-|[<-|[]]]; exact (subval_or_eq_fun_not_prim (Vfun r ds fv) _ ltac:(discriminate) Hu).
+Qed.
+Definition reinterpretF c := c++[BI_cvtop T_f64 CVO_reinterpret T_i64 None].
+Lemma reinterpret_from_word hs s f c w :
+  run hs s f c (VAL_int64 w) -> run hs s f (reinterpretF c) (VAL_float64 (Bits.b64_of_bits (uint w))).
+Proof.
+  intro R. eapply eval_cvt_code; [exact R|reflexivity|reflexivity|].
+  change (Some (VAL_float64 (Floats.Float.of_bits (Integers.Int64.repr (Memdata.decode_int (Memdata.encode_int 8 (uint w)))))) =
+    Some (VAL_float64 (Bits.b64_of_bits (uint w)))).
+  rewrite Memdata.decode_encode_int. have B := Wasm_int.Int64.unsigned_range w.
+  change (0 <= uint w < 2^64) in B. rewrite Z.mod_small; last exact B.
+  unfold Floats.Float.of_bits. rewrite Integers.Int64.unsigned_repr; [reflexivity|change Integers.Int64.max_unsigned with 18446744073709551615; lia].
+Qed.
+Lemma isub_run hs s f ca cb a b :
+  run hs s f ca (word a) -> run hs s f cb (word b) ->
+  run hs s f (ib BOI_sub ca cb) (word (a-b)).
+Proof.
+  intros Ra Rb. eapply eval_bin_code; [exact Ra|exact Rb|reflexivity|].
+  change (Some (word (uint (fpword a)-uint (fpword b))) = Some (word (a-b))).
+  do 2 f_equal. apply Wasm_int.Int64.eq_T_intval. unfold fpword,uint; cbn [Wasm_int.Int64.unsigned Wasm_int.Int64.repr Wasm_int.Int64.intval].
+  rewrite !Wasm_int.Int64.Z_mod_modulus_eq. symmetry. apply Zminus_mod.
+Qed.
+Definition ldtest (hi:bool) := if hi then ROI_gt SX_S else ROI_lt SX_S.
+Lemma scale_test hs s f hi k :
+  -2^63 <= k < 2^63 -> get s f glob_tmp2 (fpword k) ->
+  run hs s f (gc glob_tmp2 ++ [BI_const_num (word (limit64 hi)); BI_relop T_i64 (Relop_i (ldtest hi))])
+    (VAL_int32 (wasm_bool (exceeds hi k))).
+Proof.
+  intros B G. rewrite map_cat. eapply rt_trans. apply app_trans.
+  apply rt_step. apply r_global_get'. exact G.
+  assert (E : app_relop (Relop_i (ldtest hi)) (word k) (word (limit64 hi)) = exceeds hi k).
+  { have K : Wasm_int.Int64.signed (fpword k) = k by (apply Wasm_int.Int64.signed_repr; exact B || (change (-9223372036854775808 <= k <= 9223372036854775807); lia)).
+    destruct hi.
+    - change ((match Coqlib.zlt 1023 (Wasm_int.Int64.signed (fpword k)) with left _ => true | right _ => false end) = (1023 <? k)).
+      rewrite K. destruct (Coqlib.zlt 1023 k), (Z.ltb_spec 1023 k); try reflexivity; lia.
+    - change ((match Coqlib.zlt (Wasm_int.Int64.signed (fpword k)) (-1022) with left _ => true | right _ => false end) = (k <? -1022)).
+      rewrite K. destruct (Coqlib.zlt k (-1022)), (Z.ltb_spec k (-1022)); try reflexivity; lia. }
+  rewrite -E. apply rt_step. constructor. apply rs_relop; reflexivity.
+Qed.
+Definition multcode ca cb := ca ++ cb ++ [BI_binop T_f64 (Binop_f BOF_mul)].
+Definition scaling_code k := multcode (reinterpretF (gc glob_tmp1)) (f64_const (pow2bits k)) ++
+  [BI_cvtop T_i64 CVO_reinterpret T_f64 None].
+Lemma scaling_run hs s f w k :
+  -1022 <= k <= 1023 -> get s f glob_tmp1 w ->
+  run hs s f (scaling_code k) (VAL_int64 (scaled_word w k)).
+Proof.
+  intros K G. apply reinterpret_to_word. eapply eval_bin_code with
+    (va:=VAL_float64 (Bits.b64_of_bits (uint w))) (vb:=VAL_float64 (Bits.b64_of_bits (pow2bits k)));
+    try reflexivity.
+  - apply reinterpret_from_word. apply rt_step. now apply r_global_get'.
+  - have Eq : uint (fpword (pow2bits k)) = pow2bits k by
+      (apply Wasm_int.Int64.unsigned_repr; unfold pow2bits; change Wasm_int.Int64.max_unsigned with 18446744073709551615; lia).
+    rewrite -{2}Eq. apply (reinterpret_from_word hs s f (kc (pow2bits k))). apply rt_refl.
+Qed.
+Definition adjcode hi := ldshiftexp_adjust glob_tmp1 glob_tmp2 (ldtest hi) (limit64 hi)
+  (pow2bits (step64 hi)) (-step64 hi).
+Lemma adjust_run hs origin f m hp hi d :
+  (Z.of_N hp < Wasm_int.Int32.modulus)%Z ->
+  forall s w k, scratch_ok origin f m hp s -> temps f w (fpword k) s -> -2^63 <= k < 2^63 ->
+  exec hs origin f m hp s (adjcode hi d)
+    (let '(r,j) := adjust64 hi d w k in temps f r (fpword j)).
+Proof.
+  intro B. induction d as [|d IH]; intros s w k O [G1 G2] K.
+  all: unfold adjcode; cbn [ldshiftexp_adjust adjust64]; fold (adjcode hi d) || idtac.
+  all: apply (if_exec hs origin f m hp s (exceeds hi k)
+      (gc glob_tmp2 ++ [BI_const_num (word (limit64 hi)); BI_relop T_i64 (Relop_i (ldtest hi))]));
+    first exact (scale_test hs s f hi k K G2).
+  all: destruct (exceeds hi k) eqn:Test; try (exists s; split; [apply rt_refl|split; [exact O|split; assumption]]).
+  - destruct (set_exec hs origin f m hp B s (kc (limit64 hi)) _ glob_tmp2 O ltac:(cbn; tauto) ltac:(auto) ltac:(apply rt_refl))
+      as [t [R [Ot [Gt Keep]]]]. exists t. split; first exact R. split; first exact Ot.
+    split; last exact Gt. exact (Keep glob_tmp1 _ ltac:(discriminate) G1).
+  - eapply seq_exec with (P:=temps f (scaled_word w (step64 hi)) (fpword (k-step64 hi))).
+    + set (c1 := scaling_code (step64 hi)).
+      set (c2 := ib BOI_add (gc glob_tmp2) (kc (-step64 hi))).
+      change (exec hs origin f m hp s ((c1++[BI_global_set glob_tmp1])++(c2++[BI_global_set glob_tmp2]))
+        (temps f (scaled_word w (step64 hi)) (fpword (k-step64 hi)))).
+      eapply seq_exec. eapply set_exec with (g:=glob_tmp1); [exact B|exact O|cbn; tauto|auto|].
+      * exact (scaling_run hs s f w (step64 hi) ltac:(destruct hi; cbn; lia) G1).
+      * intros t Ot [Ha Keep]. have T := Keep glob_tmp2 _ ltac:(discriminate) G2.
+        have Rc : run hs t f c2 (word (k-step64 hi)).
+        { apply iadd_run; last apply rt_refl. apply rt_step. now apply r_global_get'. }
+        destruct (set_exec hs origin f m hp B t c2 _ glob_tmp2 Ot ltac:(cbn; tauto) ltac:(auto) Rc)
+          as [v [Run [Ov [Hv Pr]]]]. exists v. split; first exact Run. split; first exact Ov.
+        split; last exact Hv. exact (Pr glob_tmp1 _ ltac:(discriminate) Ha).
+    + intros t Ot T. apply IH; try assumption. destruct hi; unfold exceeds,step64 in *; apply Z.ltb_lt in Test; lia.
+Qed.
+Definition power_code := ib BOI_shl (ib BOI_add (gc glob_tmp2) (kc f64_exp_bias)) (kc 52).
+Definition ld_final := multcode (reinterpretF (gc glob_tmp1)) (reinterpretF power_code).
+Lemma ld_final_run hs s f w k :
+  -1022 <= k <= 1023 -> temps f w (fpword k) s ->
+  run hs s f ld_final (VAL_float64 (Wasm_float.Float64.fmul (Bits.b64_of_bits (uint w)) (Bits.b64_of_bits (pow2bits k)))).
+Proof.
+  intros K [G1 G2]. have C : run hs s f (ib BOI_add (gc glob_tmp2) (kc f64_exp_bias)) (word (k+1023)).
+  { apply iadd_run; last apply rt_refl. apply rt_step. now apply r_global_get'. }
+  have R : run hs s f power_code (word (pow2bits k)).
+  { eapply eval_bin_code with (va:=word (k+1023)) (vb:=word 52); [exact C|apply rt_refl|reflexivity|].
+    change (Some (word (Z.shiftl (Wasm_int.Int64.unsigned (Wasm_int.Int64.repr (k+1023))) 52)) = Some (word (pow2bits k))).
+    rewrite Wasm_int.Int64.unsigned_repr; last (change Wasm_int.Int64.max_unsigned with 18446744073709551615; lia).
+    rewrite Z.shiftl_mul_pow2; [reflexivity|lia]. }
+  have P := reinterpret_from_word hs s f power_code _ R.
+  have E : uint (fpword (pow2bits k)) = pow2bits k by
+    (apply Wasm_int.Int64.unsigned_repr; unfold pow2bits; change Wasm_int.Int64.max_unsigned with 18446744073709551615; lia).
+  rewrite E in P. eapply eval_bin_code with (vb:=VAL_float64 (Bits.b64_of_bits (pow2bits k)))
+     (va:=VAL_float64 (Bits.b64_of_bits (uint w))); [|exact P|reflexivity|reflexivity].
+  apply reinterpret_from_word. apply rt_step. now apply r_global_get'.
+Qed.
+Lemma float_ldshiftexp_reduces pfs :
+  prim_funs_env_wellformed cenv penv pfs ->
+  operation_reduces cenv fenv penv pfs (WFloat PrimFloatldshiftexp).
+Proof.
+  intros [_ W]. apply fixed_size_op_reduces; first reflexivity.
+  intros hs s f m hp xs vs v code budget I Mem Ptr B M A Emit
+    [p [fn [name [str [b [arity [Hfn [Hprim [Hop Hv]]]]]]]]].
+  have S := W _ _ _ _ _ _ Hprim Hop Hfn Hv. clear W Hop Hfn Hv Hprim.
+  destruct xs as [|x [|y [|z tl]]]; try discriminate. injection Emit as <-.
+  repeat match goal with H : List.Forall2 _ _ _ |- _ => inversion H; subst; clear H end.
+  cbn in S. repeat match type of S with context [match ?u with _ => _ end] =>
+      is_var u; destruct u; cbn in S; try contradiction end. subst v.
+  match goal with H : local_arg _ _ _ _ _ (FV ?a) _, J : local_arg _ _ _ _ _ (IV ?n) _ |- _ =>
+    rename a into a0; rename H into Ax; rename n into n0; rename J into Ay end.
+  split; last (intros; apply subval_or_eq_fun_not_prim; discriminate).
+  destruct (float_local_inv cenv fenv penv _ _ _ _ _ _ Mem Ptr B Ax) as [ad [w [L [Bd [Load R]]]]].
+  have O : scratch_ok s f m hp s by (split; [exact I|]; split; [exact Mem|]; split; [exact Ptr|]; split; [reflexivity|intros u z H; exact H]).
+  set (init := set_pair (load_local_i64 x) (ib BOI_sub (load_local_i64 y) (kc float_shift))).
+  set (k := Uint63.to_Z n0-2101).
+  have Start : exec hs s f m hp s init (temps f w (fpword k)).
+  { apply pair_exec; [exact B|exact O|exact (raw_word_load hs s f m x ad w Mem L Bd Load)|].
+    intros t [It [Mt [Pt [Ft Vt]]]] _. apply isub_run; last apply rt_refl.
+    apply (int_local_expr cenv fenv penv hs t f m hp y n0 Mt Pt B).
+    destruct Ay as [wy [Ly Vy]]. exists wy. split; [exact Ly|now apply Vt]. }
+  destruct (adjust64 true 2 w k) as [w1 k1] eqn:H1.
+  destruct (adjust64 false 2 w1 k1) as [w2 k2] eqn:H2.
+  have [Range Spec] := ld_result _ _ _ _ _ _ _ R H1 H2.
+  have Bn := Uint63.to_Z_bounded n0. change Uint63.wB with (2^63) in Bn.
+  have D := adjust64_bounds true 2 w k. rewrite H1 in D.
+  have Prefix : exec hs s f m hp s (init ++ adjcode true 2 ++ adjcode false 2) (temps f w2 (fpword k2)).
+  { eapply seq_exec; first exact Start. intros t Ot T.
+    have Hi := adjust_run hs s f m hp true 2 B t w k Ot T ltac:(unfold k; lia). rewrite H1 in Hi.
+    eapply seq_exec; first exact Hi. intros t' Ot' T'.
+    have Lo := adjust_run hs s f m hp false 2 B t' w1 k1 Ot' T' ltac:(cbn beta iota in D; unfold k in D; lia).
+    now rewrite H2 in Lo. }
+  destruct Prefix as [t [Prefix [[It [Mt [Pt [Ft Vt]]]] T]]].
+  have Rf := ld_final_run hs t f w2 k2 Range T.
+  have Ma : min_available_memory t (f_inst f) (52+budget)%N.
+  { intros mm a Hm Hp Ba. rewrite Mt in Hm. injection Hm as <-. rewrite Pt in Hp.
+    injection Hp as E. rewrite !Wasm_int.Int32.Z_mod_modulus_id in E; try lia.
+    assert (a = hp) by lia. subst a. apply (M m hp Mem Ptr Ba). }
+  have J := It. destruct J as [_ [_ [_ [_ [_ [_ [[Hidx _] _]]]]]]].
+  have Sp := Ma _ _ Mt Pt ltac:(lia).
+  destruct (float_box_expr hs t f m hp ld_final _ ltac:(rewrite Hidx; reflexivity) Mt Pt B ltac:(lia) Rf)
+    as [mf [sf [Hw [Hu [Box [Mf [v [Loadv Rep]]]]]]]]. rewrite Spec in Rep.
+  destruct (float_box_preserves_inv cenv fenv penv t f m sf mf hp budget _ v _ It Mt Pt B Ma Hw Hu Mf Loadv Rep)
+    as [If [Ms [Fs [V P]]]].
+  exists sf,(Val_ptr hp). split.
+  - set (endcode := box_result glob_mem_ptr T_f64 ld_final).
+    change (reduce_trans (hs,s,f,map AI_basic ((init ++ adjcode true 2 ++ adjcode false 2) ++ endcode))
+      (hs,sf,f,[AI_basic (BI_const_num (VAL_int32 (N_to_i32 hp)))])).
+    rewrite map_cat. eapply rt_trans; first (apply app_trans; exact Prefix). exact Box.
+  - split; first exact If. split; first congruence. split; first exact Ms. split; last exact V.
+    intros u z H. apply P,Vt,H.
+Qed.
+
+Theorem float_operation_reduces pfs :
+  prim_funs_env_wellformed cenv penv pfs ->
+  forall op, operation_reduces cenv fenv penv pfs (WFloat op).
+Proof.
+  intros W op. destruct op; first
+    [solve [apply float_arithmetic_reduces; [exact W|cbn; tauto]]
+    |solve [apply float_boolean_reduces; [exact W|cbn; tauto]]
+    |apply (float_neighbour_reduces cenv fenv penv pfs true W)
+    |apply (float_neighbour_reduces cenv fenv penv pfs false W)
+    |eauto using float_ldshiftexp_reduces,float_frshiftexp_reduces,float_of_uint63_reduces,
+        float_normfr_reduces,float_compare_reduces,float_classify_reduces].
 Qed.
 End Exponents.

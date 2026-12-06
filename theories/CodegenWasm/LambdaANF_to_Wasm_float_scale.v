@@ -1,5 +1,6 @@
 From Stdlib Require Import Reals ZArith Lia Lra.
 From Flocq Require Import Core.Core.
+From Flocq Require Import Core.Round_NE.
 From Flocq Require IEEE754.PrimFloat IEEE754.Bits IEEE754.Binary.
 From Wasm Require Import datatypes operations.
 From CertiRocq Require Import CodegenWasm.LambdaANF_to_Wasm_primfloats
@@ -269,4 +270,201 @@ Proof.
       replace (fraction64 w) with (Z.pos p-2^52) by lia.
       fold (field_pack (negative64 w) 1022 (Z.pos p-2^52)).
       rewrite <- (fraction_literal _ _ _ K1 ltac:(lia)). apply literal_represents_primfloat.
+Qed.
+
+Local Notation bp := (bpow radix2).
+Local Notation fmt := (generic_format radix2 (SF.fexp 53 1024)).
+Local Notation rnd := (round radix2 (SF.fexp 53 1024) ZnearestE).
+Local Notation sc x k := (S.B2R x * bp k)%R.
+Local Instance prec64 : Prec_gt_0 53 := PrimFloat.Hprec.
+Local Instance valid64 : Valid_exp (SF.fexp 53 1024) := FLT_exp_valid (-1074) 53.
+Lemma generic_power64 k : -1074 <= k -> fmt (bp k).
+Proof. intro B. apply generic_format_FLT_bpow; [exact prec64|exact B]. Qed.
+Lemma abs_power_product x a : Rabs (x*bp a) = (Rabs x*bp a)%R.
+Proof. rewrite Rabs_mult,(Rabs_pos_eq (bp a)); [reflexivity|apply bpow_ge_0]. Qed.
+Lemma rounded_tiny64 r : (Rabs r < bp (-1075))%R -> rnd r = 0%R.
+Proof.
+  intro B. destruct (Req_dec r 0) as [->|N]; [apply round_0; typeclasses eauto|].
+  apply round_N_small with (ex:=mag radix2 r).
+  - destruct (mag radix2 r) as [e He]. apply He. exact N.
+  - pose proof (mag_le_bpow radix2 r (-1075) N B). unfold SF.fexp. change (SF.emin 53 1024) with (-1074). lia.
+Qed.
+Lemma scale_tiny64 x k : S.is_finite x = true -> (Rabs (sc x k) < bp (-1075))%R ->
+  shiftB x k = S.B754_zero (S.Bsign x).
+Proof.
+  intros F B. pose proof (@S.Bldexp_correct 53 1024 PrimFloat.Hprec PrimFloat.Hmax S.mode_NE x k) as C.
+  change (S.round_mode S.mode_NE) with ZnearestE in C.
+  rewrite (rounded_tiny64 _ B),Rabs_R0,Rlt_bool_true in C by apply bpow_gt_0.
+  destruct C as [R [Fin Sign]]. apply S.B2R_Bsign_inj; cbn; congruence.
+Qed.
+Lemma scale_large64 x k : (bp 1024 <= Rabs (sc x k))%R ->
+  shiftB x k = S.B754_infinity (S.Bsign x).
+Proof.
+  intro B. pose proof (@S.Bldexp_correct 53 1024 PrimFloat.Hprec PrimFloat.Hmax S.mode_NE x k) as C.
+  change (S.round_mode S.mode_NE) with ZnearestE in C. rewrite <- round_NE_abs in C.
+  rewrite Rlt_bool_false in C.
+  - apply S.B2SF_inj. exact C.
+  - apply round_ge_generic; try typeclasses eauto; [apply generic_power64; lia|exact B].
+  - exact valid64.
+Qed.
+
+Lemma scale_same64 x y a b : S.is_finite x = true -> S.is_finite y = true -> S.Bsign x = S.Bsign y ->
+  sc x a = sc y b -> shiftB x a = shiftB y b.
+Proof.
+  intros Fx Fy Sg E.
+  pose proof (@S.Bldexp_correct 53 1024 PrimFloat.Hprec PrimFloat.Hmax S.mode_NE x a) as X.
+  pose proof (@S.Bldexp_correct 53 1024 PrimFloat.Hprec PrimFloat.Hmax S.mode_NE y b) as Y.
+  rewrite E,Fx,Sg in X. rewrite Fy in Y.
+  match type of X with context [if ?c then _ else _] => destruct c end.
+  - destruct X as [Xr [Xf Xs]],Y as [Yr [Yf Ys]]. apply S.B2R_Bsign_inj; congruence.
+  - apply S.B2SF_inj. congruence.
+Qed.
+
+Lemma scaled_finite_generic s m e H a :
+  -1074 <= e+a -> fmt (sc (@S.B754_finite 53 1024 s m e H) a).
+Proof.
+  intro E. destruct (bounded64 _ _ H) as [_ [M _]].
+  apply generic_format_FLT. apply FLT_spec with (f:=Float radix2 (SF.cond_Zopp s (Z.pos m)) (e+a)).
+  - cbn [S.B2R]. unfold F2R; cbn [Fnum Fexp]. rewrite bpow_plus. ring.
+  - destruct s; simpl; lia.
+  - exact E.
+Qed.
+Lemma scale_nested_exact x a b :
+  S.is_finite x = true -> fmt (sc x a) -> (Rabs (sc x a) < bp 1024)%R ->
+  shiftB (shiftB x a) b = shiftB x (a+b).
+Proof.
+  intros Fx G B. pose proof (@S.Bldexp_correct 53 1024 PrimFloat.Hprec PrimFloat.Hmax S.mode_NE x a) as C.
+  rewrite round_generic in C by (exact G || typeclasses eauto). rewrite Rlt_bool_true in C by exact B.
+  destruct C as [R [F Sg]]. apply scale_same64; try congruence. rewrite R,bpow_plus. ring.
+Qed.
+Lemma scale_stage_up x k : 1023 < k ->
+  shiftB (shiftB x 1023) (k-1023) = shiftB x k.
+Proof.
+  intro K. destruct x as [s|s| |s m e H]; try reflexivity.
+  pose (x := @S.B754_finite 53 1024 s m e H). fold x.
+  destruct (bounded64 _ _ H) as [B _]. destruct (Rlt_le_dec (Rabs (sc x 1023)) (bp 1024)) as [Fit|Over].
+  - rewrite scale_nested_exact; [f_equal; lia|reflexivity|apply scaled_finite_generic; lia|exact Fit].
+  - rewrite (scale_large64 _ _ Over). change (S.B754_infinity (S.Bsign x) = shiftB x k).
+    symmetry. apply scale_large64. rewrite abs_power_product in Over |- *.
+    eapply Rle_trans; [exact Over|]. apply Rmult_le_compat_l; [apply Rabs_pos|apply bpow_le; lia].
+Qed.
+Lemma scale_stage_down x k : k < -1022 ->
+  shiftB (shiftB x (-969)) (k+969) = shiftB x k.
+Proof.
+  intro K. destruct x as [s|s| |s m e H]; try reflexivity.
+  pose (x := @S.B754_finite 53 1024 s m e H). fold x.
+  assert (Fit : (Rabs (sc x (-969)) < bp 1024)%R).
+  { rewrite abs_power_product. eapply Rle_lt_trans; [|exact (@S.abs_B2R_lt_emax 53 1024 x)].
+    rewrite <- (Rmult_1_r (Rabs (S.B2R x))) at 2. apply Rmult_le_compat_l; [apply Rabs_pos|].
+    change 1%R with (bp 0). apply bpow_le; lia. }
+  destruct (Z_le_gt_dec (-1074) (e-969)) as [B|B].
+  - rewrite scale_nested_exact; [f_equal; lia|reflexivity|apply scaled_finite_generic; lia|exact Fit].
+  - assert (Small : (Rabs (sc x (-969)) <= bp (-1022))%R).
+    { destruct (bounded64 _ _ H) as [_ [M _]]. unfold x; cbn [S.B2R].
+      rewrite abs_power_product,F2R_cond_Zopp,abs_cond_Ropp,Rabs_pos_eq by (apply F2R_ge_0; simpl; lia).
+      unfold F2R; cbn [Fnum Fexp]. rewrite Rmult_assoc,<-bpow_plus.
+      apply Rle_trans with (bp 53 * bp (e+ -969))%R.
+      - apply Rmult_le_compat_r; [apply bpow_ge_0|]. change (bp 53) with (IZR (2^53)). apply IZR_le; lia.
+      - rewrite <- bpow_plus. apply bpow_le. lia. }
+    pose proof (@S.Bldexp_correct 53 1024 PrimFloat.Hprec PrimFloat.Hmax S.mode_NE x (-969)) as C.
+    assert (Rsmall : (Rabs (rnd (sc x (-969))) <= bp (-1022))%R).
+    { rewrite <- round_NE_abs by exact valid64.
+      apply round_le_generic; try typeclasses eauto; [apply generic_power64; lia|exact Small]. }
+    rewrite Rlt_bool_true in C by (eapply Rle_lt_trans; [exact Rsmall|apply bpow_lt; lia]).
+    destruct C as [Cr [Cf Cs]].
+    assert (T : (bp (-1022) * bp (k+969) < bp (-1075))%R) by (rewrite <-bpow_plus; apply bpow_lt; lia).
+    rewrite (scale_tiny64 (shiftB x (-969)) (k+969)); [rewrite Cs|exact Cf|].
+    + symmetry. apply scale_tiny64; [reflexivity|].
+      replace k with ((-969)+(k+969)) at 1 by lia. rewrite bpow_plus,<-Rmult_assoc,abs_power_product.
+      eapply Rle_lt_trans; [|exact T]. apply Rmult_le_compat_r; [apply bpow_ge_0|exact Small].
+    + rewrite abs_power_product,Cr. eapply Rle_lt_trans; [|exact T].
+      apply Rmult_le_compat_r; [apply bpow_ge_0|exact Rsmall].
+Qed.
+
+Definition asB w := Binary.B2BSN _ _ (Bits.b64_of_bits (uint w)).
+Definition scaled_word w a :=
+  fpword (Bits.bits_of_b64 (Wasm_float.Float64.fmul (Bits.b64_of_bits (uint w)) (Bits.b64_of_bits (pow2bits a)))).
+Lemma scale_word_spec w a :
+  -1022 <= a <= 1023 -> asB (scaled_word w a) = shiftB (asB w) a.
+Proof.
+  intro A. pose proof (f64_scale_is_ldexp (Bits.b64_of_bits (uint w)) a A) as H.
+  unfold prim_of_binary64 in H. rewrite PrimFloat.Prim2B_B2Prim in H. unfold asB at 1. unfold scaled_word,uint,fpword.
+  rewrite Wasm_int.Int64.unsigned_repr.
+  - unfold Bits.b64_of_bits at 1,Bits.bits_of_b64. rewrite Bits.binary_float_of_bits_of_binary_float. exact H.
+  - pose proof (Bits.bits_of_binary_float_range 52 11 eq_refl eq_refl
+      (Wasm_float.Float64.fmul (Bits.b64_of_bits (uint w)) (Bits.b64_of_bits (pow2bits a)))) as B.
+    fold (Bits.bits_of_b64 (Wasm_float.Float64.fmul (Bits.b64_of_bits (uint w)) (Bits.b64_of_bits (pow2bits a)))) in B.
+    change Wasm_int.Int64.max_unsigned with 18446744073709551615. unfold uint in B. lia.
+Qed.
+Definition limit64 (high:bool) := if high then 1023 else -1022.
+Definition step64 (high:bool) := if high then 1023 else -969.
+Definition exceeds (high:bool) k := if high then 1023 <? k else k <? -1022.
+Fixpoint adjust64 (high:bool) (depth:nat) w k : i64*Z :=
+  if exceeds high k then
+    match depth with
+    | O => (w,limit64 high)
+    | Datatypes.S d => adjust64 high d (scaled_word w (step64 high)) (k-step64 high)
+    end else (w,k).
+Lemma adjust64_spec high d w k :
+  let '(v,j) := adjust64 high d w k in
+  shiftB (asB v) j = shiftB (asB w)
+    (if high then Z.min k (1023+Z.of_nat d*1023) else Z.max k (-1022-Z.of_nat d*969)).
+Proof.
+  revert w k. induction d as [|d IH]; intros w k; unfold adjust64; fold adjust64; destruct high; unfold exceeds.
+  all: match goal with |- context [(?a <? ?b)%Z] => destruct (Z.ltb_spec a b) end; cbn [limit64]; try (f_equal; lia).
+  - specialize (IH (scaled_word w 1023) (k-1023)). destruct (adjust64 true d _ _) as [v j] eqn:E.
+    rewrite IH,scale_word_spec by lia.
+    replace (Z.min (k-1023) (1023+Z.of_nat d*1023)) with (Z.min k (1023+Z.of_nat (Datatypes.S d)*1023)-1023) by lia.
+    apply scale_stage_up; lia.
+  - specialize (IH (scaled_word w (-969)) (k- -969)). destruct (adjust64 false d _ _) as [v j] eqn:E.
+    rewrite IH,scale_word_spec by lia.
+    replace (Z.max (k- -969) (-1022-Z.of_nat d*969)) with (Z.max k (-1022-Z.of_nat (Datatypes.S d)*969)+969) by lia.
+    apply scale_stage_down; lia.
+Qed.
+Lemma adjust64_bounds high d w k :
+  let '(_,j) := adjust64 high d w k in
+  if high then Z.min k 0 <= j <= 1023 else -1022 <= j <= Z.max k 0.
+Proof.
+  revert w k. induction d as [|d IH]; intros w k; cbn [adjust64]; destruct high; unfold exceeds;
+    match goal with |- context [(?a <? ?b)%Z] => destruct (Z.ltb_spec a b) end; cbn [limit64 step64]; try lia.
+  - specialize (IH (scaled_word w 1023) (k-1023)). destruct (adjust64 true d _ _); lia.
+  - specialize (IH (scaled_word w (-969)) (k- -969)). destruct (adjust64 false d _ _); lia.
+Qed.
+Lemma scale_saturates x k : shiftB x (Z.min k 3069) = shiftB x k.
+Proof.
+  destruct (Z_le_gt_dec k 3069); [now rewrite Z.min_l by lia|rewrite Z.min_r by lia].
+  destruct x as [s|s| |s m e H]; try reflexivity.
+  pose (x := @S.B754_finite 53 1024 s m e H). fold x.
+  assert (L : (bp (-1074) <= Rabs (S.B2R x))%R).
+  { unfold x; cbn [S.B2R]. rewrite F2R_cond_Zopp,abs_cond_Ropp,Rabs_pos_eq by (apply F2R_ge_0; simpl; lia).
+    exact (@S.bounded_ge_emin 53 1024 m e H). }
+  assert (Scale : forall j, 3069 <= j -> shiftB x j = S.B754_infinity s).
+  { intros j J. apply scale_large64. rewrite abs_power_product.
+    apply Rle_trans with (bp (-1074)*bp j)%R.
+    - rewrite <- bpow_plus. apply bpow_le; lia.
+    - apply Rmult_le_compat_r; [apply bpow_ge_0|exact L]. }
+  rewrite !Scale by lia. reflexivity.
+Qed.
+
+Lemma ld_result w n a v j v' j' :
+  represents_primfloat a w ->
+  adjust64 true 2 w (Uint63.to_Z n-2101) = (v,j) ->
+  adjust64 false 2 v j = (v',j') ->
+  -1022 <= j' <= 1023 /\
+  prim_of_binary64 (Wasm_float.Float64.fmul (Bits.b64_of_bits (uint v')) (Bits.b64_of_bits (pow2bits j'))) =
+    Corelib.Floats.PrimFloat.ldshiftexp a n.
+Proof.
+  intros R H L. set (k := Uint63.to_Z n-2101) in *.
+  pose proof (adjust64_bounds true 2 w k) as Bh. rewrite H in Bh.
+  pose proof (adjust64_bounds false 2 v j) as Bl. rewrite L in Bl.
+  pose proof (Uint63.to_Z_bounded n) as B. assert (Bk : -2101 <= k) by (unfold k; lia).
+  assert (Range : -1022 <= j' <= 1023) by (cbv iota in Bh,Bl; lia). split; [exact Range|].
+  pose proof (adjust64_spec true 2 w k) as High. rewrite H in High.
+  pose proof (adjust64_spec false 2 v j) as Low. rewrite L in Low.
+  change (shiftB (asB v) j = shiftB (asB w) (Z.min k 3069)) in High.
+  change (shiftB (asB v') j' = shiftB (asB v) (Z.max j (-2960))) in Low.
+  rewrite Z.max_l in Low by (cbv iota in Bh; lia).
+  apply PrimFloat.Prim2B_inj. rewrite f64_scale_is_ldexp by exact Range.
+  rewrite PrimFloat.ldshiftexp_equiv. fold (asB v'). rewrite Low,High,scale_saturates.
+  unfold represents_primfloat in R. rewrite <- R,PrimFloat.Prim2B_B2Prim. reflexivity.
 Qed.
