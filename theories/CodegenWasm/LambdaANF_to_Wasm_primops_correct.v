@@ -10,7 +10,7 @@ From CertiRocq Require Import LambdaANF.term LambdaANF.eval
   CodegenWasm.LambdaANF_to_Wasm_correct CodegenWasm.LambdaANF_to_Wasm_typing
   CodegenWasm.LambdaANF_to_Wasm_primints CodegenWasm.LambdaANF_to_Wasm_primints_correct
   CodegenWasm.LambdaANF_to_Wasm_primfloats_correct CodegenWasm.LambdaANF_to_Wasm_primstrings_correct
-  CodegenWasm.LambdaANF_to_Wasm_float_expr CodegenWasm.LambdaANF_to_Wasm_float_add.
+  CodegenWasm.LambdaANF_to_Wasm_float_expr.
 From CertiRocq Require Import CodegenWasm.LambdaANF_to_Wasm_float_fields.
 From CertiRocq Require Import CodegenWasm.LambdaANF_to_Wasm_float_neighbours.
 From MetaRocq Require Import Common.Kernames.
